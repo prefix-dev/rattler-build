@@ -1,0 +1,19 @@
+package:
+  name: linking-own-soname-symlink
+  version: "1.0"
+
+build:
+  script: |
+    mkdir -p $PREFIX/lib
+    echo 'int a(void) { return 1; }' > a.c
+    echo 'int a(void); int b(void) { return a(); }' > b.c
+    $CC -shared -fPIC a.c -Wl,-soname,liba.so.3 -o $PREFIX/lib/liba.so.3.0.0
+    ln -s liba.so.3.0.0 $PREFIX/lib/liba.so.3
+    ln -s liba.so.3 $PREFIX/lib/liba.so
+    $CC -shared -fPIC b.c -L$PREFIX/lib -la -Wl,-rpath,'$ORIGIN' -o $PREFIX/lib/libb.so
+  dynamic_linking:
+    overlinking_behavior: error
+
+requirements:
+  build:
+    - ${{ compiler('c') }}
