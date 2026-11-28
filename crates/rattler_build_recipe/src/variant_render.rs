@@ -2618,6 +2618,55 @@ package:
         assert_eq!(names, vec!["package-c", "package-a"]);
     }
 
+    /// A staging requirement on a recipe that itself host-depends on the
+    /// inheriting output is a cycle, as it is for the output's own requirements.
+    #[test]
+    fn test_topological_sort_detects_cycle_through_staging_requirements() {
+        let render = |recipe_yaml: &str| {
+            let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+            let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
+                .unwrap()
+        };
+
+        let mut rendered = render(
+            r#"
+recipe:
+  name: pkg-x
+  version: "1.0"
+
+outputs:
+  - staging:
+      name: x-build
+    requirements:
+      host:
+        - pkg-y
+
+  - package:
+      name: pkg-x
+    inherit: x-build
+"#,
+        );
+        rendered.extend(render(
+            r#"
+package:
+  name: pkg-y
+  version: "1.0"
+
+requirements:
+  host:
+    - pkg-x
+"#,
+        ));
+
+        let result =
+            topological_sort_by_dependencies(rendered, |variant| &variant.recipe, None, false);
+        assert!(matches!(
+            result,
+            Err(TopologicalSortError::CycleDetected { packages }) if packages == "pkg-x, pkg-y"
+        ));
+    }
+
     #[test]
     fn test_plain_run_dependency_is_soft_ordering() {
         let recipe_yaml = r#"
