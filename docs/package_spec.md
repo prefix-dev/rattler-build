@@ -242,6 +242,14 @@ this format is still in flux and can change at any time.
 You can also use `--no-include-recipe` to disable the inclusion of the recipe in
 the package.
 
+### `info/attestations/<sha256>.sigstore.json`
+
+The verified [source attestation](sigstore.md#source-attestation-verification)
+bundles, named by their SHA-256. Every publisher in the `finalized_sources` of
+`rendered_recipe.yaml` refers to the bundle that satisfied it with
+`bundle_sha256`. `rebuild` verifies the sources against these bundles. They are
+only written together with the recipe.
+
 ## Differences from `conda-build` packages
 
 Packages built with Rattler-Build are fully installable with `conda`, `mamba`

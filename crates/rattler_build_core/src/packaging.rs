@@ -439,6 +439,45 @@ fn write_recipe_folder(
     Ok(files)
 }
 
+/// Copy the verified attestation bundles that the finalized sources refer to
+/// from the source cache into `info/attestations/<sha256>.sigstore.json`.
+fn copy_attestation_bundles(
+    output: &Output,
+    tmp_dir_path: &Path,
+) -> Result<Vec<PathBuf>, PackagingError> {
+    let cache_dir = output
+        .build_configuration
+        .directories
+        .output_dir
+        .join("src_cache");
+    let bundle_shas: std::collections::BTreeSet<&str> = output
+        .finalized_sources
+        .iter()
+        .chain(output.finalized_cache_sources.iter())
+        .flatten()
+        .filter_map(|source| match source {
+            rattler_build_recipe::stage1::Source::Url(url_src) => Some(url_src),
+            _ => None,
+        })
+        .flat_map(|url_src| &url_src.attestations)
+        .flat_map(|attestation| &attestation.publishers)
+        .filter_map(|publisher| publisher.bundle_sha256.as_deref())
+        .collect();
+
+    let attestations_folder = tmp_dir_path.join("info/attestations");
+    let mut files = Vec::new();
+    for bundle_sha256 in bundle_shas {
+        fs::create_dir_all(&attestations_folder)?;
+        let dest = attestations_folder.join(format!("{bundle_sha256}.sigstore.json"));
+        fs::copy(
+            rattler_build_source_cache::attestation_bundle_path(&cache_dir, bundle_sha256),
+            &dest,
+        )?;
+        files.push(dest);
+    }
+    Ok(files)
+}
+
 struct ProgressBar {
     progress_bar: indicatif::ProgressBar,
 }
@@ -889,6 +928,7 @@ pub fn package_conda(
     if output.build_configuration.store_recipe {
         let recipe_files = write_recipe_folder(output, tmp.temp_dir.path())?;
         tmp.add_files(recipe_files);
+        tmp.add_files(copy_attestation_bundles(output, tmp.temp_dir.path())?);
     }
 
     // create any entry points or link.json for noarch packages

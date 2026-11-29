@@ -229,7 +229,8 @@ pub(crate) fn convert_url_source(
 
 /// The URL source with the repository and owner IDs that verification
 /// observed filled into every publisher that did not pin them, so the rendered
-/// recipe records exactly which repository the source was attested by.
+/// recipe records exactly which repository the source was attested by, and
+/// with the digest of the bundle that satisfied each publisher.
 fn with_attested_ids(
     url_src: &rattler_build_recipe::stage1::source::UrlSource,
     attested_ids: &[Vec<rattler_build_source_cache::AttestedIds>],
@@ -243,6 +244,7 @@ fn with_attested_ids(
             if publisher.owner_id.is_none() {
                 publisher.owner_id = ids.owner_id.clone();
             }
+            publisher.bundle_sha256 = ids.bundle_sha256.clone();
         }
     }
     url_src
@@ -522,9 +524,13 @@ pub async fn fetch_sources(
     let cache_src = directories.output_dir.join("src_cache");
 
     // Create the source cache using the client from tool_configuration
-    let source_cache = SourceCacheBuilder::new()
+    let mut source_cache = SourceCacheBuilder::new()
         .cache_dir(&cache_src)
-        .client(tool_configuration.client.clone())
+        .client(tool_configuration.client.clone());
+    if let Some(dir) = &tool_configuration.attestation_bundles {
+        source_cache = source_cache.attestation_bundles(dir);
+    }
+    let source_cache = source_cache
         .build()
         .await
         .map_err(|e| SourceError::UnknownError(e.to_string()))?;

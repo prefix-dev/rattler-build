@@ -2,7 +2,7 @@
 
 use rattler_git::{GitUrl as RattlerGitUrl, git::GitReference as RattlerGitReference};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Checksum types supported by the cache
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,13 +193,25 @@ pub struct IdentityCheck {
 
 /// The immutable repository and owner IDs a verified attestation was signed
 /// for, as recorded in the signing certificate or the signed release
-/// predicate.
+/// predicate, and the bundle that satisfied the publisher.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttestedIds {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_id: Option<String>,
+    /// SHA-256 of the verified Sigstore bundle that satisfied the publisher,
+    /// stored at [`attestation_bundle_path`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_sha256: Option<String>,
+}
+
+/// Where a verified attestation bundle with the given SHA-256 is stored in
+/// the source cache at `cache_dir`.
+pub fn attestation_bundle_path(cache_dir: &Path, bundle_sha256: &str) -> PathBuf {
+    cache_dir
+        .join("attestations")
+        .join(format!("{bundle_sha256}.sigstore.json"))
 }
 
 /// Attestation verification configuration for the cache layer

@@ -25,7 +25,7 @@ use sigstore_types::{Artifact, Sha256Hash, SignatureContent};
 use sigstore_verify::{VerificationPolicy, VerificationResult, verify};
 
 use crate::error::CacheError;
-use crate::source::{AttestationVerification, AttestedIds, IdentityCheck};
+use crate::source::{AttestationVerification, AttestedIds, IdentityCheck, attestation_bundle_path};
 use rattler_build_networking::BaseClient;
 
 /// The fixed certificate identity of GitHub's immutable release attester.
@@ -735,9 +735,17 @@ fn verify_bundles<'a>(
 /// Downloads the attestation (from an explicit `bundle_url`, or discovered
 /// from PyPI / the GitHub attestations API), verifies it cryptographically
 /// against the right Sigstore trust root, and checks every configured
-/// publisher identity against a verified bundle.
+/// publisher identity against a verified bundle. The bundle that satisfied
+/// each publisher is stored at [`attestation_bundle_path`] in `cache_dir`.
+///
+/// With `local_bundles`, a directory of `*.sigstore.json` bundles (such as
+/// the `info/attestations` of a package being rebuilt), a configuration with
+/// publishers is checked against those bundles instead of downloading the
+/// attestation. They are verified exactly like downloaded ones.
 pub(crate) async fn verify_attestation(
     client: &BaseClient,
+    cache_dir: &Path,
+    local_bundles: Option<&Path>,
     file_path: &Path,
     source_url: &url::Url,
     attestation_config: &AttestationVerification,
@@ -764,8 +772,20 @@ pub(crate) async fn verify_attestation(
         AttestationKind::PublicGood
     };
 
-    tracing::info!("Downloading attestation bundle from {}", bundle_url);
-    let response_json = download_attestation_bundle(client, &bundle_url, kind).await?;
+    let bundles = match local_bundles {
+        Some(dir) if !attestation_config.identity_checks.is_empty() => {
+            tracing::info!(
+                "Verifying against the attestation bundles in {}",
+                dir.display()
+            );
+            read_local_bundles(dir)?
+        }
+        _ => {
+            tracing::info!("Downloading attestation bundle from {}", bundle_url);
+            let response_json = download_attestation_bundle(client, &bundle_url, kind).await?;
+            parse_attestation_response(&response_json)?
+        }
+    };
 
     // Load trust material through TUF so it is fresh rather than embedded.
     let tuf_config = match kind {
@@ -776,14 +796,23 @@ pub(crate) async fn verify_attestation(
         CacheError::SigstoreTrustRoot(format!("Failed to load Sigstore trusted root via TUF: {e}"))
     })?;
 
-    let ids = check_attestation_response(
+    let attested = check_attestation_response(
         Artifact::from_blob(&artifact_bytes),
         &artifact_sha256,
-        &response_json,
+        &bundles,
         kind,
         &trusted_root,
         attestation_config,
     )?;
+    let mut ids = Vec::with_capacity(attested.len());
+    for (attested_ids, bundle_json) in attested {
+        if let Some(bundle_sha256) = &attested_ids.bundle_sha256 {
+            let path = attestation_bundle_path(cache_dir, bundle_sha256);
+            fs_err::tokio::create_dir_all(path.parent().expect("bundle path has a parent")).await?;
+            fs_err::tokio::write(&path, bundle_json).await?;
+        }
+        ids.push(attested_ids);
+    }
 
     tracing::info!(
         "\u{2714} All attestation checks passed for {}",
@@ -795,26 +824,44 @@ pub(crate) async fn verify_attestation(
     Ok(ids)
 }
 
-/// Verify a downloaded attestation response against an artifact: parse it,
-/// verify every bundle cryptographically against `trusted_root`, and check
-/// every configured publisher against a verified bundle.
+/// Read every `*.sigstore.json` bundle in `dir`, in file name order.
+fn read_local_bundles(dir: &Path) -> Result<Vec<sigstore_types::Bundle>, CacheError> {
+    let mut paths = Vec::new();
+    for entry in fs_err::read_dir(dir)? {
+        let path = entry?.path();
+        if path.to_string_lossy().ends_with(".sigstore.json") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| {
+            sigstore_types::Bundle::from_json(&fs_err::read_to_string(path)?).map_err(|e| {
+                CacheError::InvalidAttestationBundle(format!("{}: {e}", path.display()))
+            })
+        })
+        .collect()
+}
+
+/// Verify attestation bundles against an artifact: verify every bundle
+/// cryptographically against `trusted_root`, and check every configured
+/// publisher against a verified bundle.
 ///
 /// Returns, for each publisher in order, the repository and owner IDs of the
-/// bundle that satisfied it.
+/// bundle that satisfied it, together with that bundle as JSON.
 fn check_attestation_response(
     artifact: Artifact<'_>,
     artifact_sha256: &Sha256Hash,
-    response_json: &str,
+    bundles: &[sigstore_types::Bundle],
     kind: AttestationKind,
     trusted_root: &TrustedRoot,
     attestation_config: &AttestationVerification,
-) -> Result<Vec<AttestedIds>, CacheError> {
-    let bundles = parse_attestation_response(response_json)?;
-
+) -> Result<Vec<(AttestedIds, String)>, CacheError> {
     // Give a precise error early if the attestation is for a different file.
-    verify_artifact_subject(artifact_sha256, &bundles)?;
+    verify_artifact_subject(artifact_sha256, bundles)?;
 
-    let (verified, errors) = verify_bundles(&artifact, &bundles, kind, trusted_root);
+    let (verified, errors) = verify_bundles(&artifact, bundles, kind, trusted_root);
     if verified.is_empty() {
         let mut msg = String::from("no attestation bundle passed signature verification");
         for err in &errors {
@@ -848,10 +895,15 @@ fn check_attestation_response(
                      renamed or recreated repository cannot match: {hint}"
                 );
             }
-            attested.push(AttestedIds {
+            let bundle_json = bundle.bundle.to_json().map_err(|e| {
+                CacheError::InvalidAttestationBundle(format!("Failed to serialize bundle: {e}"))
+            })?;
+            let ids = AttestedIds {
                 repository_id: pins.repository_id,
                 owner_id: pins.owner_id,
-            });
+                bundle_sha256: Some(hex::encode(Sha256::digest(bundle_json.as_bytes()))),
+            };
+            attested.push((ids, bundle_json));
             continue;
         }
 
@@ -1425,11 +1477,12 @@ mod tests {
         check_attestation_response(
             Artifact::from_digest(digest),
             &digest,
-            response,
+            &parse_attestation_response(response)?,
             kind,
             &trusted_root,
             cfg,
         )
+        .map(|attested| attested.into_iter().map(|(ids, _)| ids).collect())
     }
 
     fn no_publishers() -> AttestationVerification {
@@ -1552,11 +1605,70 @@ mod tests {
         }
     }
 
+    // The digests of the bundles stored for the recorded attestations. They
+    // end up in packages, so a serialization change breaks reproducibility.
+    const FLASK_BUNDLE_SHA: &str =
+        "adfb824db441788048efeb88bc7842aeaef1f75129a35b58e2d78bc78f04ff66";
+    const UV_BUNDLE_SHA: &str = "7b38a7cd31190d7f153e1a5592b052639580f71649c46b8262830d1ec88cc9a2";
+
+    /// The stored bundle is the one named by its digest and verifies on its
+    /// own, so a package's bundle can be checked again later.
+    #[test]
+    fn test_offline_stored_bundle_verifies() {
+        for (sha256_hex, response, kind, publisher, bundle_sha) in [
+            (
+                FLASK_SHA,
+                FLASK_PROVENANCE,
+                AttestationKind::PublicGood,
+                "https://github.com/pallets/flask",
+                FLASK_BUNDLE_SHA,
+            ),
+            (
+                UV_SHA,
+                UV_ATTESTATIONS,
+                AttestationKind::GitHubRelease,
+                "https://github.com/astral-sh/uv",
+                UV_BUNDLE_SHA,
+            ),
+        ] {
+            let cfg = config(publisher, None);
+            let root = match kind {
+                AttestationKind::PublicGood => {
+                    sigstore_trust_root::SIGSTORE_PRODUCTION_TRUSTED_ROOT
+                }
+                AttestationKind::GitHubRelease => sigstore_trust_root::SIGSTORE_GITHUB_TRUSTED_ROOT,
+            };
+            let trusted_root = TrustedRoot::from_json(root).unwrap();
+            let digest = sha(sha256_hex);
+            let attested = check_attestation_response(
+                Artifact::from_digest(digest),
+                &digest,
+                &parse_attestation_response(response).unwrap(),
+                kind,
+                &trusted_root,
+                &cfg,
+            )
+            .unwrap();
+            let [(ids, bundle_json)] = attested.as_slice() else {
+                panic!("expected one publisher: {attested:?}");
+            };
+            assert_eq!(
+                hex::encode(Sha256::digest(bundle_json.as_bytes())),
+                bundle_sha
+            );
+            assert_eq!(ids.bundle_sha256.as_deref(), Some(bundle_sha));
+
+            let again = offline_check(sha256_hex, bundle_json, kind, &cfg).unwrap();
+            assert_eq!(again[0].bundle_sha256.as_deref(), Some(bundle_sha));
+        }
+    }
+
     #[test]
     fn test_offline_returns_attested_ids() {
         let flask = AttestedIds {
             repository_id: Some("596892".into()),
             owner_id: Some("16748505".into()),
+            bundle_sha256: Some(FLASK_BUNDLE_SHA.into()),
         };
         // One entry per publisher, also when the publisher pins nothing.
         let mut cfg = config("https://github.com/pallets/flask", Some("refs/tags/3.1.1"));
@@ -1583,6 +1695,7 @@ mod tests {
             [AttestedIds {
                 repository_id: Some("699532645".into()),
                 owner_id: Some("115962839".into()),
+                bundle_sha256: Some(UV_BUNDLE_SHA.into()),
             }]
         );
 
@@ -1888,6 +2001,7 @@ mod tests {
         )
         .unwrap();
         let client = BaseClient::builder().timeout(300).build();
+        let cache = tempfile::tempdir().unwrap();
         let temp = download_to_temp(&client, &source_url).await;
         let repo = "https://github.com/astral-sh/uv";
 
@@ -1899,13 +2013,15 @@ mod tests {
                 identity_checks: vec![],
             },
         ] {
-            verify_attestation(&client, temp.path(), &source_url, &cfg)
+            verify_attestation(&client, cache.path(), None, temp.path(), &source_url, &cfg)
                 .await
                 .unwrap();
         }
 
         let error = verify_attestation(
             &client,
+            cache.path(),
+            None,
             temp.path(),
             &source_url,
             &config("https://github.com/astral-sh/xv", None),
@@ -1919,6 +2035,8 @@ mod tests {
 
         let error = verify_attestation(
             &client,
+            cache.path(),
+            None,
             temp.path(),
             &source_url,
             &config(repo, Some("refs/tags/0.12.0")),
@@ -1930,10 +2048,17 @@ mod tests {
 
         // A modified artifact has no attestation at all.
         flip_byte(temp.path());
-        let error = verify_attestation(&client, temp.path(), &source_url, &config(repo, None))
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = verify_attestation(
+            &client,
+            cache.path(),
+            None,
+            temp.path(),
+            &source_url,
+            &config(repo, None),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("no release attestation"), "{error}");
     }
 
@@ -1941,6 +2066,7 @@ mod tests {
     #[ignore = "requires network access"]
     async fn test_pypi_provenance_attestations() {
         let client = BaseClient::builder().timeout(300).build();
+        let cache = tempfile::tempdir().unwrap();
         let cases = [
             (
                 "https://files.pythonhosted.org/packages/source/f/flask/flask-3.1.1.tar.gz",
@@ -1978,13 +2104,15 @@ mod tests {
                     identity_checks: vec![],
                 },
             ] {
-                verify_attestation(&client, temp.path(), &source_url, &cfg)
+                verify_attestation(&client, cache.path(), None, temp.path(), &source_url, &cfg)
                     .await
                     .unwrap_or_else(|e| panic!("{source} ({cfg:?}): {e}"));
             }
 
             let error = verify_attestation(
                 &client,
+                cache.path(),
+                None,
                 temp.path(),
                 &source_url,
                 &config("https://github.com/attacker/project", None),
@@ -1996,6 +2124,8 @@ mod tests {
 
             let error = verify_attestation(
                 &client,
+                cache.path(),
+                None,
                 temp.path(),
                 &source_url,
                 &config(publisher, Some("refs/tags/0.0.0")),
@@ -2007,11 +2137,17 @@ mod tests {
 
             // Flip a byte: the digest no longer matches the attestation.
             flip_byte(temp.path());
-            let error =
-                verify_attestation(&client, temp.path(), &source_url, &config(publisher, None))
-                    .await
-                    .unwrap_err()
-                    .to_string();
+            let error = verify_attestation(
+                &client,
+                cache.path(),
+                None,
+                temp.path(),
+                &source_url,
+                &config(publisher, None),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(
                 error.contains("does not match any subject"),
                 "{source}: {error}"

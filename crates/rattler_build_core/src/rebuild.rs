@@ -65,13 +65,27 @@ fn folder_from_conda(
 
 /// Extracts a recipe from a package archive to a destination folder.
 pub fn extract_recipe(package: &Path, dest_folder: &Path) -> Result<(), std::io::Error> {
+    extract_info_folder(package, "info/recipe", dest_folder)
+}
+
+/// Extracts the attestation bundles (`info/attestations`) from a package
+/// archive to a destination folder.
+pub fn extract_attestations(package: &Path, dest_folder: &Path) -> Result<(), std::io::Error> {
+    extract_info_folder(package, "info/attestations", dest_folder)
+}
+
+fn extract_info_folder(
+    package: &Path,
+    folder: &str,
+    dest_folder: &Path,
+) -> Result<(), std::io::Error> {
     let archive_type = CondaArchiveType::try_from(package).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "package does not point to valid archive",
         )
     })?;
-    let path = PathBuf::from("info/recipe");
+    let path = PathBuf::from(folder);
     match archive_type {
         CondaArchiveType::TarBz2 => folder_from_tar_bz2(package, &path, dest_folder)?,
         CondaArchiveType::Conda => folder_from_conda(package, &path, dest_folder)?,
