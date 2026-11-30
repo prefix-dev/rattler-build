@@ -1,0 +1,30 @@
+# bzip2 only exists in bzip2-stage's host requirements, not zlib-stage's.
+# A package inheriting zlib-stage must NOT be able to pin_compatible
+# against it; pin_compatible must not leak across unrelated staging caches.
+
+schema_version: 1
+
+recipe:
+  name: staging-pin-compatible-cross-cache
+  version: "1.0.0"
+
+outputs:
+  - staging:
+      name: zlib-stage
+    requirements:
+      host:
+        - zlib
+
+  - staging:
+      name: bzip2-stage
+    requirements:
+      host:
+        - bzip2
+
+  - package:
+      name: staging-pin-compatible-cross-cache-pkg
+      version: "1.0.0"
+    inherit: zlib-stage
+    requirements:
+      run:
+        - ${{ pin_compatible('bzip2', exact=True) }}
