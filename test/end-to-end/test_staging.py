@@ -563,7 +563,9 @@ def test_staging_complex_deps(
     assert any("zlib" in dep for dep in index_minimal.get("depends", []))
 
 
-def test_staging_pin_compatible(rattler_build: RattlerBuild, recipes: Path, tmp_path: Path):
+def test_staging_pin_compatible(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
     """pin_compatible must resolve against a dependency that only appears in
     an inherited staging cache's own host requirements.
 
