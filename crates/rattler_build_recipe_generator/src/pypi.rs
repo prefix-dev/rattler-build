@@ -775,6 +775,23 @@ fn extract_license(info: &PyPiInfo) -> Option<ExtractedLicense> {
     None
 }
 
+async fn select_source_url<'a>(
+    client: &reqwest::Client,
+    short_url: &'a str,
+    published_url: &'a str,
+) -> &'a str {
+    if client
+        .head(short_url)
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+    {
+        short_url
+    } else {
+        published_url
+    }
+}
+
 /// Create a `serialize::Recipe` from the provided options and PyPI metadata.
 pub async fn create_recipe(
     opts: &PyPIOpts,
@@ -813,12 +830,9 @@ pub async fn create_recipe(
             metadata.info.version
         );
 
-        // Check if the simple URL exists
-        if client.head(&simple_url).send().await.is_ok() {
-            simple_url
-        } else {
-            metadata.release.url.clone()
-        }
+        select_source_url(client, &simple_url, &metadata.release.url)
+            .await
+            .to_owned()
     } else {
         metadata.release.url.clone()
     };
@@ -1042,6 +1056,57 @@ mod tests {
             releases[1].url,
             "https://files.example.org/msgpack-1.2.4-py3-none-any.whl"
         );
+    }
+
+    #[tokio::test]
+    async fn test_source_url_requires_successful_head() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let short_url = format!(
+            "http://{}/example-1.0.tar.gz",
+            listener.local_addr().unwrap()
+        );
+        let published_url = "https://files.pythonhosted.org/packages/example-1.0.tar.gz";
+        let server = tokio::spawn(async move {
+            for status in ["404 Not Found", "200 OK"] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request).await.unwrap();
+                assert_eq!(request.trim_end(), "HEAD /example-1.0.tar.gz HTTP/1.1");
+                loop {
+                    let mut header = String::new();
+                    assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                }
+                let response =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        assert_eq!(
+            select_source_url(&client, &short_url, published_url).await,
+            published_url
+        );
+        assert_eq!(
+            select_source_url(&client, &short_url, published_url).await,
+            short_url
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
