@@ -377,27 +377,30 @@ async fn fetch_pypi_metadata(
         }
         .await;
 
+        let result = result.and_then(|(info, urls)| {
+            let release = urls
+                .iter()
+                .find(|r| r.filename.ends_with(".tar.gz"))
+                .ok_or_else(|| miette::miette!("No source distribution found"))?
+                .clone();
+
+            let wheel_url = urls
+                .iter()
+                .find(|r| r.filename.ends_with(".whl"))
+                .map(|r| r.url.clone());
+
+            Ok(PyPiMetadata {
+                info,
+                urls,
+                release,
+                wheel_url,
+            })
+        });
+
         match result {
-            Ok((info, urls)) => {
+            Ok(metadata) => {
                 tracing::info!("Successfully fetched metadata from {}", base_url);
-
-                let release = urls
-                    .iter()
-                    .find(|r| r.filename.ends_with(".tar.gz"))
-                    .ok_or_else(|| miette::miette!("No source distribution found in {}", base_url))?
-                    .clone();
-
-                let wheel_url = urls
-                    .iter()
-                    .find(|r| r.filename.ends_with(".whl"))
-                    .map(|r| r.url.clone());
-
-                return Ok(PyPiMetadata {
-                    info,
-                    urls,
-                    release,
-                    wheel_url,
-                });
+                return Ok(metadata);
             }
             Err(err) => {
                 tracing::warn!("Failed to fetch from {}: {}", base_url, err);
@@ -1042,6 +1045,69 @@ mod tests {
             releases[1].url,
             "https://files.example.org/msgpack-1.2.4-py3-none-any.whl"
         );
+    }
+
+    #[tokio::test]
+    async fn test_pypi_index_fallback_when_source_distribution_is_missing() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let index_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (index, filename) in [
+                ("first", "example-1.0-py3-none-any.whl"),
+                ("second", "example-1.0.tar.gz"),
+            ] {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request = String::new();
+                stream.read_line(&mut request).await.unwrap();
+                assert_eq!(
+                    request.trim_end(),
+                    format!("GET /{index}/example/json HTTP/1.1")
+                );
+                loop {
+                    let mut header = String::new();
+                    assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                }
+
+                let body = serde_json::json!({
+                    "info": {"name": "example", "version": "1.0"},
+                    "releases": {"1.0": [{"filename": filename, "url": filename, "digests": {}}]}
+                });
+                let body = body.to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let opts = PyPIOpts {
+            package: "example".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: false,
+            pypi_index_urls: vec![format!("{index_url}/first"), format!("{index_url}/second")],
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let metadata = fetch_pypi_metadata(&opts, &client).await.unwrap();
+
+        assert_eq!(
+            metadata.release.url,
+            format!("{index_url}/second/example/example-1.0.tar.gz")
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
