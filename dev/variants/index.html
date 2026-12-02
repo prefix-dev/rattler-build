@@ -4394,9 +4394,9 @@ given recipe into a JSON file, and then hashing that JSON file.</p>
 </span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="w">    </span><span class="nt">&quot;python&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;3.8&quot;</span>
 </span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a><span class="p">}</span>
 </span></code></pre></div>
-<p>This JSON string is then hashed with the MD5 hash algorithm, and produces the hash.
+<p>This JSON string is then hashed with the SHA1 hash algorithm, and usually trimmed to the first seven characters (<a href="https://conda.org/learn/ceps/cep-0034/">CEP34</a>).
 For certain packages (such as Python packages) special rules exists, and the <code>py&lt;Major.Minor&gt;</code> version is prepended to the hash, so that the final hash
-would look something like <code>py38h123123</code>.</p>
+would look something like <code>py38h1234567</code>.</p>
 <h3 id="including-and-ignoring-variant-keys">Including and ignoring variant keys<a class="headerlink" href="#including-and-ignoring-variant-keys" title="Permanent link">#</a></h3>
 <p>Rattler-Build normally includes variant keys that are used by the recipe, such as
 unconstrained dependencies and variables used in expressions. A recipe can override
