@@ -98,9 +98,11 @@ async fn extract_wheel_info(url: &str, client: &reqwest::Client) -> miette::Resu
         .await
         .into_diagnostic()?;
 
-    // Read wheel as zip
-    let reader = Cursor::new(wheel_data);
-    let mut archive = ZipArchive::new(reader).into_diagnostic()?;
+    read_wheel_info(&wheel_data)
+}
+
+fn read_wheel_info(wheel_data: &[u8]) -> miette::Result<WheelInfo> {
+    let mut archive = ZipArchive::new(Cursor::new(wheel_data)).into_diagnostic()?;
 
     let mut info = WheelInfo::default();
 
@@ -149,7 +151,7 @@ async fn extract_wheel_info(url: &str, client: &reqwest::Client) -> miette::Resu
             .lines()
             .skip_while(|l| !l.contains("[console_scripts]"))
             .skip(1) // Skip the [console_scripts] line
-            .take_while(|l| !l.trim().is_empty() && !l.starts_with('['))
+            .take_while(|l| !l.starts_with('['))
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .map(|s| {
@@ -1059,6 +1061,32 @@ mod tests {
             }
         });
         (base_url, requested)
+    }
+
+    #[test]
+    fn test_wheel_console_scripts_with_blank_lines() {
+        use std::io::Write as _;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let mut wheel = ZipWriter::new(Cursor::new(Vec::new()));
+        wheel
+            .start_file(
+                "example-1.0.dist-info/entry_points.txt",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+        wheel
+            .write_all(
+                b"[console_scripts]\nalpha=example:alpha\n\nbeta = example:beta\n\n[gui_scripts]\ngamma = example:gamma\n",
+            )
+            .unwrap();
+        let wheel = wheel.finish().unwrap().into_inner();
+
+        let info = read_wheel_info(&wheel).unwrap();
+        assert_eq!(
+            info.entry_points,
+            ["alpha = example:alpha", "beta = example:beta"]
+        );
     }
 
     #[test]
