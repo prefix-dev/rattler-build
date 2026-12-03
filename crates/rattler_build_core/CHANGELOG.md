@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.28](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.27...rattler_build_core-v0.2.28) - 2026-12-03
+
+### Fixed
+
+- expand globs in absolute `license_file` paths ([#2989](https://github.com/prefix-dev/rattler-build/pull/2989))
+
 ## [0.2.27](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.26...rattler_build_core-v0.2.27) - 2026-12-03
 
 ### Added
