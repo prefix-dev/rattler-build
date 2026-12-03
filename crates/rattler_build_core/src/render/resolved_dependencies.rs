@@ -816,6 +816,18 @@ pub(crate) async fn resolve_dependencies(
 
     let mut compatibility_specs = HashMap::new();
 
+    // Let `pin_compatible` resolve against an inherited staging cache's packages.
+    if let Some(finalized_cache) = &output.finalized_cache_dependencies {
+        finalized_cache
+            .build
+            .iter()
+            .chain(finalized_cache.host.iter())
+            .flat_map(|resolved| resolved.resolved.iter())
+            .for_each(|r| {
+                compatibility_specs.insert(r.package_record.name.clone(), r.package_record.clone());
+            });
+    }
+
     let gateway = if download_missing_run_exports == RunExportsDownload::DownloadMissing {
         let client = tool_configuration.client.get_client().clone();
         let package_cache = tool_configuration.package_cache.clone();

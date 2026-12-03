@@ -563,6 +563,39 @@ def test_staging_complex_deps(
     assert any("zlib" in dep for dep in index_minimal.get("depends", []))
 
 
+def test_staging_pin_compatible(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
+    """pin_compatible resolves against the host requirements of the staging
+    cache that an output inherits from.
+
+    Regression test for https://github.com/prefix-dev/rattler-build/issues/2791
+    """
+    rattler_build.build(recipes / "staging/staging-pin-compatible.yaml", tmp_path)
+
+    for name, dep in (("zlib", "zlib =="), ("bzip2", "bzip2 ==")):
+        pkg = get_extracted_package(tmp_path, f"staging-pin-compatible-{name}")
+        index = json.loads((pkg / "info/index.json").read_text())
+        assert any(d.startswith(dep) for d in index["depends"]), index["depends"]
+
+
+def test_staging_pin_compatible_cross_cache_not_visible(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
+    """pin_compatible must not resolve against a package that only exists in
+    a sibling staging cache this output does not inherit from."""
+    with pytest.raises(CalledProcessError) as exc_info:
+        rattler_build(
+            *rattler_build.build_args(
+                recipes / "staging/staging-pin-compatible-cross-cache.yaml", tmp_path
+            ),
+            stderr=STDOUT,
+        )
+    output = exc_info.value.output
+    assert "Could not apply pin_compatible" in output
+    assert "bzip2" in output
+
+
 def test_staging_render_only(
     rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
 ):
