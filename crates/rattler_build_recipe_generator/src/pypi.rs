@@ -377,27 +377,30 @@ async fn fetch_pypi_metadata(
         }
         .await;
 
+        let result = result.and_then(|(info, urls)| {
+            let release = urls
+                .iter()
+                .find(|r| r.filename.ends_with(".tar.gz"))
+                .ok_or_else(|| miette::miette!("No source distribution found"))?
+                .clone();
+
+            let wheel_url = urls
+                .iter()
+                .find(|r| r.filename.ends_with(".whl"))
+                .map(|r| r.url.clone());
+
+            Ok(PyPiMetadata {
+                info,
+                urls,
+                release,
+                wheel_url,
+            })
+        });
+
         match result {
-            Ok((info, urls)) => {
+            Ok(metadata) => {
                 tracing::info!("Successfully fetched metadata from {}", base_url);
-
-                let release = urls
-                    .iter()
-                    .find(|r| r.filename.ends_with(".tar.gz"))
-                    .ok_or_else(|| miette::miette!("No source distribution found in {}", base_url))?
-                    .clone();
-
-                let wheel_url = urls
-                    .iter()
-                    .find(|r| r.filename.ends_with(".whl"))
-                    .map(|r| r.url.clone());
-
-                return Ok(PyPiMetadata {
-                    info,
-                    urls,
-                    release,
-                    wheel_url,
-                });
+                return Ok(metadata);
             }
             Err(err) => {
                 tracing::warn!("Failed to fetch from {}: {}", base_url, err);
@@ -1003,6 +1006,47 @@ mod tests {
     use super::*;
     use insta::assert_yaml_snapshot;
 
+    /// Serves HTTP on localhost, answering each request path with the status
+    /// line and body that `respond` returns. Returns the server's base URL and
+    /// the paths requested so far.
+    async fn serve_http(
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requested.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request_line = String::new();
+                stream.read_line(&mut request_line).await.unwrap();
+                // Skip the headers, up to the empty line.
+                let mut header = String::new();
+                while stream.read_line(&mut header).await.unwrap() > 2 {
+                    header.clear();
+                }
+
+                let path = request_line.split_whitespace().nth(1).unwrap().to_string();
+                let (status, body) = respond(&path);
+                log.lock().unwrap().push(path);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        (base_url, requested)
+    }
+
     #[test]
     fn test_format_requirement_no_trailing_space() {
         assert_eq!(format_requirement("docopt"), "docopt");
@@ -1041,6 +1085,43 @@ mod tests {
         assert_eq!(
             releases[1].url,
             "https://files.example.org/msgpack-1.2.4-py3-none-any.whl"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pypi_index_fallback_when_source_distribution_is_missing() {
+        let (base_url, requested) = serve_http(|path| {
+            let filename = match path {
+                "/first/example/json" => "example-1.0-py3-none-any.whl",
+                "/second/example/json" => "example-1.0.tar.gz",
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": "example", "version": "1.0"},
+                "releases": {"1.0": [{"filename": filename, "url": filename, "digests": {}}]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "example".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: false,
+            pypi_index_urls: vec![format!("{base_url}/first"), format!("{base_url}/second")],
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let metadata = fetch_pypi_metadata(&opts, &client).await.unwrap();
+
+        assert_eq!(
+            metadata.release.url,
+            format!("{base_url}/second/example/example-1.0.tar.gz")
+        );
+        assert_eq!(
+            *requested.lock().unwrap(),
+            ["/first/example/json", "/second/example/json"]
         );
     }
 
