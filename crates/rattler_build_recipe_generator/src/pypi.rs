@@ -1003,6 +1003,47 @@ mod tests {
     use super::*;
     use insta::assert_yaml_snapshot;
 
+    /// Serves HTTP on localhost, answering each request path with the status
+    /// line and body that `respond` returns. Returns the server's base URL and
+    /// the paths requested so far.
+    async fn serve_http(
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requested.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request_line = String::new();
+                stream.read_line(&mut request_line).await.unwrap();
+                // Skip the headers, up to the empty line.
+                let mut header = String::new();
+                while stream.read_line(&mut header).await.unwrap() > 2 {
+                    header.clear();
+                }
+
+                let path = request_line.split_whitespace().nth(1).unwrap().to_string();
+                let (status, body) = respond(&path);
+                log.lock().unwrap().push(path);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        (base_url, requested)
+    }
+
     #[test]
     fn test_format_requirement_no_trailing_space() {
         assert_eq!(format_requirement("docopt"), "docopt");
@@ -1014,6 +1055,45 @@ mod tests {
         assert_eq!(
             format_requirement("numpy>=2.0.0; extra == 'foo'"),
             "numpy >=2.0.0 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_uses_dependency_name() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, requires_dist) = match path {
+                "/pypi/tree-test-parent/json" => ("tree-test-parent", vec!["idna>=3"]),
+                "/pypi/idna/json" => ("idna", vec![]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": name, "version": "3.0", "requires_dist": requires_dist},
+                "releases": {"3.0": [{
+                    "filename": format!("{name}-3.0.tar.gz"),
+                    "url": "/sdist.tar.gz",
+                    "digests": {}
+                }]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-test-parent".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+        generate_pypi_recipe(&opts).await.unwrap();
+
+        assert!(
+            requested
+                .lock()
+                .unwrap()
+                .contains(&"/pypi/idna/json".to_string())
         );
     }
 
@@ -1042,77 +1122,6 @@ mod tests {
             releases[1].url,
             "https://files.example.org/msgpack-1.2.4-py3-none-any.whl"
         );
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[tokio::test]
-    async fn test_pypi_tree_uses_dependency_name() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let index_url = format!("http://{}/pypi", listener.local_addr().unwrap());
-        let (dependency_requested, mut dependency_request) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            let mut dependency_requested = Some(dependency_requested);
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut request = String::new();
-                stream.read_line(&mut request).await.unwrap();
-                loop {
-                    let mut header = String::new();
-                    assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
-                    if header == "\r\n" {
-                        break;
-                    }
-                }
-
-                let path = request.split_whitespace().nth(1).unwrap();
-                let (status, body) = match path {
-                    "/pypi/tree-test-parent/json" | "/pypi/idna/json" => {
-                        let (name, dependencies) = if path == "/pypi/idna/json" {
-                            dependency_requested.take().unwrap().send(()).unwrap();
-                            ("idna", vec![])
-                        } else {
-                            ("tree-test-parent", vec!["idna>=3"])
-                        };
-                        let body = serde_json::json!({
-                            "info": {"name": name, "version": "3.0", "requires_dist": dependencies},
-                            "releases": {"3.0": [{
-                                "filename": format!("{name}-3.0.tar.gz"),
-                                "url": "/sdist.tar.gz",
-                                "digests": {}
-                            }]}
-                        });
-                        ("200 OK", body.to_string())
-                    }
-                    _ => ("404 Not Found", String::new()),
-                };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                stream
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
-            }
-        });
-
-        let opts = PyPIOpts {
-            package: "tree-test-parent".into(),
-            version: None,
-            write: false,
-            use_mapping: false,
-            tree: true,
-            pypi_index_urls: vec![index_url],
-        };
-        let result = generate_pypi_recipe(&opts).await;
-        server.abort();
-        result.unwrap();
-        dependency_request.try_recv().unwrap();
     }
 
     #[tokio::test]
