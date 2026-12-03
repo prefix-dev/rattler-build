@@ -95,7 +95,7 @@ pub fn load_default_config() -> Result<Option<Config>, LoadError> {
 
     let locations = candidates
         .into_iter()
-        .filter(|location| location.path.is_file())
+        .filter(|location| location.path.as_path().is_file())
         .collect::<Vec<_>>();
 
     if locations.is_empty() {
@@ -126,12 +126,15 @@ mod tests {
         };
 
         let paths = default_config_paths();
-        let position =
-            |needle: &std::path::Path| paths.iter().position(|location| location.path == needle);
+        let position = |needle: &std::path::Path| {
+            paths
+                .iter()
+                .position(|location| location.path.as_path() == needle)
+        };
 
         let pos_system_shared =
-            position(&shared_system_config_path()).expect("system shared config present");
-        let pos_system_rb = position(&system_config_path("rattler-build"))
+            position(shared_system_config_path().as_path()).expect("system shared config present");
+        let pos_system_rb = position(system_config_path("rattler-build").as_path())
             .expect("system rattler-build config present");
 
         // Within the system group, rattler-build overrides the shared file.

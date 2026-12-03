@@ -255,7 +255,7 @@ tracing-subscriber = { version = "0.3", features = [
 tracing-test = "0.2.6"
 
 # Rattler crates
-rattler_conda_types = { version = "0.58.4", default-features = false }
+rattler_conda_types = { version = "0.59.0", default-features = false }
 rattler_digest = { version = "2.1", default-features = false, features = [
   "serde",
 ] }
@@ -272,7 +272,7 @@ rattler = { version = "0.55.9", default-features = false, features = [
   "indicatif",
 ] }
 rattler_cache = { version = "0.12.4", default-features = false }
-rattler_config = { version = "0.12.3" }
+rattler_config = { version = "0.13.0" }
 rattler_index = { version = "0.34.9", default-features = false }
 rattler_menuinst = "0.5.1"
 rattler_redaction = { version = "0.2.7", default-features = false }
@@ -284,7 +284,7 @@ rattler_solve = { version = "13.0.1", default-features = false, features = [
   "resolvo",
   "serde",
 ] }
-rattler_upload = { version = "0.15.6", default-features = false }
+rattler_upload = { version = "0.17.0", default-features = false }
 rattler_virtual_packages = { version = "8.1.8", default-features = false }
 
 # Internal rattler-build crates
