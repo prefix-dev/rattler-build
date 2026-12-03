@@ -3542,9 +3542,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lzma-rust2"
-version = "0.25.0"
+version = "0.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
+checksum = "4c7861572250348d13073a9035c6a83f3e583ec9a76a65ce92f338fe1107d8f5"
 dependencies = [
  "sha2 0.11.3",
 ]
@@ -4814,7 +4814,7 @@ dependencies = [
  "ignore",
  "indexmap 2.14.2",
  "insta",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "libc",
  "memmap2",
  "miette",
@@ -4902,7 +4902,7 @@ dependencies = [
  "indicatif",
  "insta",
  "itertools 0.15.0",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "line-ending",
  "memchr",
  "memmap2",
@@ -5020,7 +5020,7 @@ dependencies = [
  "globset",
  "indicatif",
  "insta",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "memchr",
  "memmap2",
  "pathdiff",
@@ -5153,7 +5153,7 @@ dependencies = [
  "futures",
  "hex",
  "indicatif",
- "jiff 0.2.46",
+ "jiff 1.1.0",
  "lzma-rust2",
  "md-5",
  "rattler_build_networking",
@@ -5164,9 +5164,9 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "sha2 0.11.3",
- "sigstore-trust-root",
- "sigstore-types",
- "sigstore-verify",
+ "sigstore-trust-root 0.17.0",
+ "sigstore-types 0.17.0",
+ "sigstore-verify 0.17.0",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -5711,8 +5711,8 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sigstore-types",
- "sigstore-verify",
+ "sigstore-types 0.16.0",
+ "sigstore-verify 0.16.0",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -5766,7 +5766,7 @@ dependencies = [
  "serde_yaml",
  "sha2 0.11.3",
  "sigstore-sign",
- "sigstore-trust-root",
+ "sigstore-trust-root 0.16.0",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -6128,9 +6128,9 @@ dependencies = [
 
 [[package]]
 name = "rstest"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
+checksum = "ddccc32d6bd1be19116efd2c550447d9bfc8f1751afa298ca10b97cf843dbcc7"
 dependencies = [
  "futures-timer",
  "futures-util",
@@ -6139,9 +6139,9 @@ dependencies = [
 
 [[package]]
 name = "rstest_macros"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88512dbfb5b73a0dfa38aef7bc73b5657035fce477b923faf12d332dd83051ea"
+checksum = "25018259fbc1cbcb0d01b5b3bc2296c1bbe2e20d0e72efe81dde11e860b7e3b4"
 dependencies = [
  "cfg-if",
  "glob",
@@ -6151,7 +6151,7 @@ dependencies = [
  "regex",
  "relative-path",
  "rustc_version",
- "syn 2.0.119",
+ "syn 3.0.10",
  "unicode-ident",
 ]
 
@@ -6683,9 +6683,9 @@ dependencies = [
 
 [[package]]
 name = "sevenz-rust2"
-version = "0.25.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e465701779cbc6d0d10cf907f175035cfdd50b8d3cb628d7f1f435ef02972f"
+checksum = "2e668242e054ba8b7360918104c30c6685bdedf847909a784cf267d002f40a6a"
 dependencies = [
  "aes 0.9.4",
  "bzip2",
@@ -6811,7 +6811,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98819125d96663ca27bc1b4fa06673da03de760f6b4d24596efd175e66ac3857"
 dependencies = [
  "jiff 0.2.46",
- "sigstore-types",
+ "sigstore-types 0.16.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sigstore-bundle"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ecfbb7645777e68567ddfc81a07d57071c36246ff57cd52613224e34ed82e65"
+dependencies = [
+ "jiff 0.2.46",
+ "sigstore-types 0.17.0",
  "thiserror 2.0.21",
 ]
 
@@ -6827,7 +6838,26 @@ dependencies = [
  "futures-io",
  "jiff 0.2.46",
  "rustls-pki-types",
- "sigstore-types",
+ "sigstore-types 0.16.0",
+ "spki 0.7.3",
+ "thiserror 2.0.21",
+ "x509-cert",
+]
+
+[[package]]
+name = "sigstore-crypto"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3b3876f3dcd98b7ce983e017e3c2dea6392fefdc2f076d61df4a045e38f53054"
+dependencies = [
+ "aws-lc-rs",
+ "const-oid 0.9.6",
+ "curve25519-dalek",
+ "der 0.7.10",
+ "futures-io",
+ "jiff 0.2.46",
+ "rustls-pki-types",
+ "sigstore-types 0.17.0",
  "spki 0.7.3",
  "thiserror 2.0.21",
  "x509-cert",
@@ -6842,9 +6872,9 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sigstore-crypto",
+ "sigstore-crypto 0.16.0",
  "sigstore-oidc",
- "sigstore-types",
+ "sigstore-types 0.16.0",
  "thiserror 2.0.21",
 ]
 
@@ -6854,8 +6884,19 @@ version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "90821ce3bed8dec1862a4283848b724aba892b5af02155f1c0d8052c925726e1"
 dependencies = [
- "sigstore-crypto",
- "sigstore-types",
+ "sigstore-crypto 0.16.0",
+ "sigstore-types 0.16.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sigstore-merkle"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "966b4f6e66a447826e8afef42fccd645032aee1a152c4751f2651335221d091d"
+dependencies = [
+ "sigstore-crypto 0.17.0",
+ "sigstore-types 0.17.0",
  "thiserror 2.0.21",
 ]
 
@@ -6872,8 +6913,8 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sigstore-crypto",
- "sigstore-types",
+ "sigstore-crypto 0.16.0",
+ "sigstore-types 0.16.0",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -6892,8 +6933,24 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sigstore-merkle",
- "sigstore-types",
+ "sigstore-merkle 0.16.0",
+ "sigstore-types 0.16.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sigstore-rekor"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "662380aad93d9e4b1571c4ea263ad9d50e9509ff342a10d1672dd560af32ee6d"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sigstore-merkle 0.17.0",
+ "sigstore-types 0.17.0",
  "thiserror 2.0.21",
 ]
 
@@ -6905,14 +6962,14 @@ checksum = "f472ae1bba1099b6272b9cbb8220ed8a82cf1db2ba7318fd6e36ba5b5768df64"
 dependencies = [
  "futures-io",
  "serde_json",
- "sigstore-bundle",
- "sigstore-crypto",
+ "sigstore-bundle 0.16.0",
+ "sigstore-crypto 0.16.0",
  "sigstore-fulcio",
  "sigstore-oidc",
- "sigstore-rekor",
- "sigstore-trust-root",
- "sigstore-tsa",
- "sigstore-types",
+ "sigstore-rekor 0.16.0",
+ "sigstore-trust-root 0.16.0",
+ "sigstore-tsa 0.16.0",
+ "sigstore-types 0.16.0",
  "thiserror 2.0.21",
 ]
 
@@ -6926,9 +6983,26 @@ dependencies = [
  "jiff 0.2.46",
  "serde",
  "serde_json",
- "sigstore-crypto",
- "sigstore-tuf",
- "sigstore-types",
+ "sigstore-crypto 0.16.0",
+ "sigstore-tuf 0.16.0",
+ "sigstore-types 0.16.0",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "sigstore-trust-root"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2be7d164a8d5137fce8915e76d2b5d67d1db0e2308ad4555f0a9921bc5479b67"
+dependencies = [
+ "directories",
+ "jiff 0.2.46",
+ "serde",
+ "serde_json",
+ "sigstore-crypto 0.17.0",
+ "sigstore-tuf 0.17.0",
+ "sigstore-types 0.17.0",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -6948,8 +7022,28 @@ dependencies = [
  "reqwest",
  "rustls-pki-types",
  "rustls-webpki",
- "sigstore-crypto",
- "sigstore-types",
+ "sigstore-crypto 0.16.0",
+ "sigstore-types 0.16.0",
+ "thiserror 2.0.21",
+ "tracing",
+ "x509-cert",
+]
+
+[[package]]
+name = "sigstore-tsa"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071266fa194f8ebc5fecbfac40fd6bed4373f8af229b55bf79253f1789869544"
+dependencies = [
+ "cms",
+ "const-oid 0.9.6",
+ "der 0.7.10",
+ "hex",
+ "jiff 0.2.46",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "sigstore-crypto 0.17.0",
+ "sigstore-types 0.17.0",
  "thiserror 2.0.21",
  "tracing",
  "x509-cert",
@@ -6967,8 +7061,28 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sigstore-crypto",
- "sigstore-types",
+ "sigstore-crypto 0.16.0",
+ "sigstore-types 0.16.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "sigstore-tuf"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55fcdb90054c5ab76f4122d72406127780dbb595adab417382efb7721ebf5990"
+dependencies = [
+ "glob",
+ "hex",
+ "jiff 0.2.46",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sigstore-crypto 0.17.0",
+ "sigstore-types 0.17.0",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -6980,6 +7094,21 @@ name = "sigstore-types"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4f0e9a87bcaf654b5d3b8540eaf78040cae72eb59157bb1765f56684fb0e3e9"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "jiff 0.2.46",
+ "pem",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sigstore-types"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b7f9226a4d3c1c187ccdc874536a0e581e009427837659519148f57869bb9be"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -7006,13 +7135,42 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
- "sigstore-bundle",
- "sigstore-crypto",
- "sigstore-merkle",
- "sigstore-rekor",
- "sigstore-trust-root",
- "sigstore-tsa",
- "sigstore-types",
+ "sigstore-bundle 0.16.0",
+ "sigstore-crypto 0.16.0",
+ "sigstore-merkle 0.16.0",
+ "sigstore-rekor 0.16.0",
+ "sigstore-trust-root 0.16.0",
+ "sigstore-tsa 0.16.0",
+ "sigstore-types 0.16.0",
+ "thiserror 2.0.21",
+ "tls_codec",
+ "tracing",
+ "x509-cert",
+]
+
+[[package]]
+name = "sigstore-verify"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62796f3096793c477dc44d468c1ba8b226b98be6877a3063317e0741d3c0f475"
+dependencies = [
+ "base64 0.23.1",
+ "const-oid 0.9.6",
+ "futures-io",
+ "hex",
+ "jiff 0.2.46",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sigstore-bundle 0.17.0",
+ "sigstore-crypto 0.17.0",
+ "sigstore-merkle 0.17.0",
+ "sigstore-rekor 0.17.0",
+ "sigstore-trust-root 0.17.0",
+ "sigstore-tsa 0.17.0",
+ "sigstore-types 0.17.0",
  "thiserror 2.0.21",
  "tls_codec",
  "tracing",
