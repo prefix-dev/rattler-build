@@ -232,16 +232,16 @@ pub async fn conda_pypi_name_mapping() -> miette::Result<&'static HashMap<String
     }).await
 }
 
-fn format_requirement(req: &str) -> String {
-    // Split package name from version specifiers
+fn split_requirement(req: &str) -> (&str, &str) {
     let req = req.trim();
-    let (name, version) = if let Some(pos) =
-        req.find(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_')
-    {
-        (&req[..pos], &req[pos..])
-    } else {
-        (req, "")
-    };
+    let end = req
+        .find(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_')
+        .unwrap_or(req.len());
+    req.split_at(end)
+}
+
+fn format_requirement(req: &str) -> String {
+    let (name, version) = split_requirement(req);
 
     // Handle markers separately
     if let Some((version, marker)) = version.split_once(';') {
@@ -987,8 +987,8 @@ pub async fn generate_pypi_recipe(opts: &PyPIOpts) -> miette::Result<()> {
 
     if opts.tree {
         for dep in metadata.info.requires_dist.unwrap_or_default() {
-            let dep = dep.split_whitespace().next().unwrap();
-            if !PathBuf::from(dep).exists() {
+            let (dep, _) = split_requirement(&dep);
+            if !dep.is_empty() && !PathBuf::from(dep).exists() {
                 let opts = PyPIOpts {
                     package: dep.to_string(),
                     ..opts.clone()
@@ -1058,6 +1058,45 @@ mod tests {
         assert_eq!(
             format_requirement("numpy>=2.0.0; extra == 'foo'"),
             "numpy >=2.0.0 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_uses_dependency_name() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, requires_dist) = match path {
+                "/pypi/tree-test-parent/json" => ("tree-test-parent", vec!["idna>=3"]),
+                "/pypi/idna/json" => ("idna", vec![]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": name, "version": "3.0", "requires_dist": requires_dist},
+                "releases": {"3.0": [{
+                    "filename": format!("{name}-3.0.tar.gz"),
+                    "url": "/sdist.tar.gz",
+                    "digests": {}
+                }]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-test-parent".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+        generate_pypi_recipe(&opts).await.unwrap();
+
+        assert!(
+            requested
+                .lock()
+                .unwrap()
+                .contains(&"/pypi/idna/json".to_string())
         );
     }
 
