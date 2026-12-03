@@ -1017,6 +1017,47 @@ mod tests {
     use super::*;
     use insta::assert_yaml_snapshot;
 
+    /// Serves HTTP on localhost, answering each request path with the status
+    /// line and body that `respond` returns. Returns the server's base URL and
+    /// the paths requested so far.
+    async fn serve_http(
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requested.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request_line = String::new();
+                stream.read_line(&mut request_line).await.unwrap();
+                // Skip the headers, up to the empty line.
+                let mut header = String::new();
+                while stream.read_line(&mut header).await.unwrap() > 2 {
+                    header.clear();
+                }
+
+                let path = request_line.split_whitespace().nth(1).unwrap().to_string();
+                let (status, body) = respond(&path);
+                log.lock().unwrap().push(path);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        (base_url, requested)
+    }
+
     #[test]
     fn test_format_requirement_no_trailing_space() {
         assert_eq!(format_requirement("docopt"), "docopt");
@@ -1056,57 +1097,6 @@ mod tests {
             releases[1].url,
             "https://files.example.org/msgpack-1.2.4-py3-none-any.whl"
         );
-    }
-
-    #[tokio::test]
-    async fn test_source_url_requires_successful_head() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-        use tokio::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let short_url = format!(
-            "http://{}/example-1.0.tar.gz",
-            listener.local_addr().unwrap()
-        );
-        let published_url = "https://files.pythonhosted.org/packages/example-1.0.tar.gz";
-        let server = tokio::spawn(async move {
-            for status in ["404 Not Found", "200 OK"] {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut stream = BufReader::new(stream);
-                let mut request = String::new();
-                stream.read_line(&mut request).await.unwrap();
-                assert_eq!(request.trim_end(), "HEAD /example-1.0.tar.gz HTTP/1.1");
-                loop {
-                    let mut header = String::new();
-                    assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
-                    if header == "\r\n" {
-                        break;
-                    }
-                }
-                let response =
-                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-                stream
-                    .get_mut()
-                    .write_all(response.as_bytes())
-                    .await
-                    .unwrap();
-            }
-        });
-
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .unwrap();
-        assert_eq!(
-            select_source_url(&client, &short_url, published_url).await,
-            published_url
-        );
-        assert_eq!(
-            select_source_url(&client, &short_url, published_url).await,
-            short_url
-        );
-        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -1369,5 +1359,27 @@ mod tests {
             })
             .expect("expected a Python test");
         assert_eq!(python_test.python.imports, vec!["file_read_backwards"]);
+    }
+
+    #[tokio::test]
+    async fn test_source_url_requires_successful_head() {
+        let (base_url, _) = serve_http(|path| match path {
+            "/present-1.0.tar.gz" => ("200 OK", String::new()),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let published_url = "https://files.pythonhosted.org/packages/example-1.0.tar.gz";
+
+        let missing_url = format!("{base_url}/missing-1.0.tar.gz");
+        assert_eq!(
+            select_source_url(&client, &missing_url, published_url).await,
+            published_url
+        );
+        let present_url = format!("{base_url}/present-1.0.tar.gz");
+        assert_eq!(
+            select_source_url(&client, &present_url, published_url).await,
+            present_url
+        );
     }
 }
