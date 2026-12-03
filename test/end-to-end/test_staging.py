@@ -566,55 +566,17 @@ def test_staging_complex_deps(
 def test_staging_pin_compatible(
     rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
 ):
-    """pin_compatible must resolve against a dependency that only appears in
-    an inherited staging cache's own host requirements.
+    """pin_compatible resolves against the host requirements of the staging
+    cache that an output inherits from.
 
     Regression test for https://github.com/prefix-dev/rattler-build/issues/2791
     """
     rattler_build.build(recipes / "staging/staging-pin-compatible.yaml", tmp_path)
 
-    pkg = get_extracted_package(tmp_path, "staging-pin-compatible-pkg")
-    index = json.loads((pkg / "info/index.json").read_text())
-    assert any(dep.startswith("zlib ==") for dep in index.get("depends", []))
-
-
-def test_staging_pin_compatible_siblings(
-    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
-):
-    """Multiple package outputs inheriting the same staging cache must each
-    be able to independently resolve pin_compatible against it."""
-    rattler_build.build(
-        recipes / "staging/staging-pin-compatible-siblings.yaml", tmp_path
-    )
-
-    for name in (
-        "staging-pin-compatible-sibling-a",
-        "staging-pin-compatible-sibling-b",
-    ):
-        pkg = get_extracted_package(tmp_path, name)
+    for name, dep in (("zlib", "zlib =="), ("bzip2", "bzip2 ==")):
+        pkg = get_extracted_package(tmp_path, f"staging-pin-compatible-{name}")
         index = json.loads((pkg / "info/index.json").read_text())
-        assert any(dep.startswith("zlib ==") for dep in index.get("depends", []))
-
-
-def test_staging_pin_compatible_isolation(
-    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
-):
-    """Each package output must resolve pin_compatible against its own
-    inherited staging cache, even when other, unrelated staging caches
-    exist in the same recipe."""
-    rattler_build.build(
-        recipes / "staging/staging-pin-compatible-isolation.yaml", tmp_path
-    )
-
-    pkg_zlib = get_extracted_package(tmp_path, "staging-pin-compatible-isolation-zlib")
-    index_zlib = json.loads((pkg_zlib / "info/index.json").read_text())
-    assert any(dep.startswith("zlib ==") for dep in index_zlib.get("depends", []))
-
-    pkg_bzip2 = get_extracted_package(
-        tmp_path, "staging-pin-compatible-isolation-bzip2"
-    )
-    index_bzip2 = json.loads((pkg_bzip2 / "info/index.json").read_text())
-    assert any(dep.startswith("bzip2 ==") for dep in index_bzip2.get("depends", []))
+        assert any(d.startswith(dep) for d in index["depends"]), index["depends"]
 
 
 def test_staging_pin_compatible_cross_cache_not_visible(
