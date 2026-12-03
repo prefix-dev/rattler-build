@@ -778,6 +778,23 @@ fn extract_license(info: &PyPiInfo) -> Option<ExtractedLicense> {
     None
 }
 
+async fn select_source_url<'a>(
+    client: &reqwest::Client,
+    short_url: &'a str,
+    published_url: &'a str,
+) -> &'a str {
+    if client
+        .head(short_url)
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+    {
+        short_url
+    } else {
+        published_url
+    }
+}
+
 /// Create a `serialize::Recipe` from the provided options and PyPI metadata.
 pub async fn create_recipe(
     opts: &PyPIOpts,
@@ -816,12 +833,9 @@ pub async fn create_recipe(
             metadata.info.version
         );
 
-        // Check if the simple URL exists
-        if client.head(&simple_url).send().await.is_ok() {
-            simple_url
-        } else {
-            metadata.release.url.clone()
-        }
+        select_source_url(client, &simple_url, &metadata.release.url)
+            .await
+            .to_owned()
     } else {
         metadata.release.url.clone()
     };
@@ -1424,5 +1438,27 @@ mod tests {
             })
             .expect("expected a Python test");
         assert_eq!(python_test.python.imports, vec!["file_read_backwards"]);
+    }
+
+    #[tokio::test]
+    async fn test_source_url_requires_successful_head() {
+        let (base_url, _) = serve_http(|path| match path {
+            "/present-1.0.tar.gz" => ("200 OK", String::new()),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let published_url = "https://files.pythonhosted.org/packages/example-1.0.tar.gz";
+
+        let missing_url = format!("{base_url}/missing-1.0.tar.gz");
+        assert_eq!(
+            select_source_url(&client, &missing_url, published_url).await,
+            published_url
+        );
+        let present_url = format!("{base_url}/present-1.0.tar.gz");
+        assert_eq!(
+            select_source_url(&client, &present_url, published_url).await,
+            present_url
+        );
     }
 }
