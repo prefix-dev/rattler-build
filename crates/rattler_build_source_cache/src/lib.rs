@@ -21,6 +21,7 @@ pub use rattler_git::GitUrl;
 pub use rattler_git::git::GitReference;
 pub use source::{
     AttestationVerification, AttestedIds, Checksum, GitSource, IdentityCheck, Source, UrlSource,
+    attestation_bundle_path,
 };
 
 #[cfg(test)]

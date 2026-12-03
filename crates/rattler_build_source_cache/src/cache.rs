@@ -9,7 +9,10 @@ use crate::{
     error::CacheError,
     index::{CacheEntry, CacheIndex, SourceType},
     lock::LockManager,
-    source::{AttestationVerification, AttestedIds, Checksum, GitSource, Source, UrlSource},
+    source::{
+        AttestationVerification, AttestedIds, Checksum, GitSource, Source, UrlSource,
+        attestation_bundle_path,
+    },
 };
 use rattler_build_networking::BaseClient;
 use rattler_git::CheckoutOptions;
@@ -42,6 +45,9 @@ pub struct SourceCache {
     client: BaseClient,
     git_resolver: GitResolver,
     progress_handler: Option<Box<dyn ProgressHandler>>,
+    /// A directory of attestation bundles to verify against instead of
+    /// downloading attestations, see [`crate::SourceCacheBuilder::attestation_bundles`]
+    attestation_bundles: Option<PathBuf>,
 }
 
 impl SourceCache {
@@ -50,6 +56,7 @@ impl SourceCache {
         cache_dir: PathBuf,
         client: BaseClient,
         progress_handler: Option<Box<dyn ProgressHandler>>,
+        attestation_bundles: Option<PathBuf>,
     ) -> Result<Self, CacheError> {
         let index = CacheIndex::new(cache_dir.clone()).await?;
         let lock_manager = LockManager::new(&cache_dir).await?;
@@ -61,6 +68,7 @@ impl SourceCache {
             client,
             git_resolver: GitResolver::default(),
             progress_handler,
+            attestation_bundles,
         };
 
         Ok(cache)
@@ -555,8 +563,9 @@ impl SourceCache {
     /// return the IDs each one recorded, in order.
     ///
     /// For a cached `entry`, attestations it was already verified against
-    /// are not checked again: their recorded IDs are returned, and the
-    /// others are verified and recorded in the index.
+    /// are not checked again while their bundles are still stored: their
+    /// recorded IDs are returned, and the others are verified and recorded
+    /// in the index.
     async fn verify_attestations(
         &self,
         key: &str,
@@ -568,7 +577,13 @@ impl SourceCache {
         let mut all_ids = Vec::with_capacity(attestations.len());
         for (i, config) in attestations.iter().enumerate() {
             let fingerprint = config.fingerprint();
-            if let Some(ids) = entry.and_then(|entry| entry.attested_ids(&fingerprint)) {
+            if let Some(ids) = entry.and_then(|entry| entry.attested_ids(&fingerprint))
+                && ids.iter().all(|ids| {
+                    ids.bundle_sha256.as_deref().is_some_and(|bundle_sha256| {
+                        attestation_bundle_path(&self.cache_dir, bundle_sha256).is_file()
+                    })
+                })
+            {
                 all_ids.push(ids.to_vec());
                 continue;
             }
@@ -605,6 +620,8 @@ impl SourceCache {
         {
             crate::sigstore::verify_attestation(
                 &self.client,
+                &self.cache_dir,
+                self.attestation_bundles.as_deref(),
                 file_path,
                 source_url,
                 attestation_config,

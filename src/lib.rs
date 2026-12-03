@@ -1111,6 +1111,16 @@ pub async fn rebuild_package_core(
 
     rebuild::extract_recipe(&package_path, temp_folder.path()).into_diagnostic()?;
 
+    // Verify source attestations against the bundles stored in the package,
+    // so the rebuild checks the same evidence as the original build.
+    let attestations_folder = tempfile::tempdir().into_diagnostic()?;
+    rebuild::extract_attestations(&package_path, attestations_folder.path()).into_diagnostic()?;
+    let attestation_bundles = fs::read_dir(attestations_folder.path())
+        .into_diagnostic()?
+        .next()
+        .is_some()
+        .then(|| attestations_folder.path().to_path_buf());
+
     let temp_dir = temp_folder.keep();
 
     tracing::info!("Extracted recipe to: {:?}", temp_dir);
@@ -1147,6 +1157,7 @@ pub async fn rebuild_package_core(
         .with_compression_threads(rebuild_data.compression_threads)
         .with_reqwest_client(reqwest_client)
         .with_test_strategy(rebuild_data.test)
+        .with_attestation_bundles(attestation_bundles)
         .finish();
 
     output
