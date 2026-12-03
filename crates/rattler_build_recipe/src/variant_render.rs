@@ -27,7 +27,9 @@ use rattler_build_types::NormalizedKey;
 use rattler_build_variant_config::VariantConfig;
 
 use crate::stage0::evaluate::ALWAYS_INCLUDED_VARS;
-use crate::stage1::{Dependency, HashInfo, TestType, build::BuildString};
+use crate::stage1::{
+    Dependency, HashInfo, TestType, build::BuildString, requirements::IgnoreRunExports,
+};
 use crate::{
     stage0::{self, MultiOutputRecipe, Recipe as Stage0Recipe, SingleOutputRecipe},
     stage1::{Evaluate, EvaluationContext, Recipe as Stage1Recipe},
@@ -634,50 +636,72 @@ fn filter_up_to(
 
         let node = idx_to_node[index];
         let requirements = recipes[index].requirements();
+        // The inherited staging output is resolved with this output's settings.
+        let staging = recipes[index].inherits_from.as_ref().and_then(|inherits| {
+            recipes[index]
+                .staging_caches
+                .iter()
+                .find(|cache| cache.name == inherits.cache_name)
+                .map(|cache| (&cache.requirements, inherits.inherit_run_exports))
+        });
         for dependency_node in graph.neighbors_directed(node, petgraph::Direction::Incoming) {
             let dependency_index = graph[dependency_node];
             pending.push(dependency_index);
 
             let provider = recipes[dependency_index];
             let provider_name = &provider.package.name;
-            if requirements
-                .ignore_run_exports
-                .from_package
-                .contains(provider_name)
-            {
-                continue;
-            }
-
-            let mut add_run_export_targets = |dependencies: &[Dependency]| {
-                for dependency in dependencies {
-                    if let Some(name) = dependency.name()
-                        && !requirements.ignore_run_exports.by_name.contains(name)
-                        && let Some(dependency_index) =
-                            best_matching_recipe_index(index, name, recipes, name_to_indices)
-                    {
-                        pending.push(dependency_index);
-                    }
-                }
+            let run_exports = &provider.requirements().run_exports;
+            let build_run_exports: &[&[Dependency]] =
+                if recipes[index].build().merge_build_and_host_envs {
+                    &[]
+                } else {
+                    &[&run_exports.strong]
+                };
+            let host_run_exports: &[&[Dependency]] = if recipes[index].build().noarch.is_some() {
+                &[&run_exports.noarch]
+            } else {
+                &[&run_exports.strong, &run_exports.weak]
             };
 
-            let is_direct_build_dependency = requirements
-                .build
-                .iter()
-                .any(|dependency| dependency.name() == Some(provider_name));
-            if is_direct_build_dependency && !recipes[index].build().merge_build_and_host_envs {
-                add_run_export_targets(&provider.requirements().run_exports.strong);
-            }
+            let mut add_run_export_targets =
+                |environment: &[Dependency],
+                 exported: &[&[Dependency]],
+                 ignore: &[&IgnoreRunExports]| {
+                    if !environment
+                        .iter()
+                        .any(|dependency| dependency.name() == Some(provider_name))
+                        || ignore
+                            .iter()
+                            .any(|ignore| ignore.from_package.contains(provider_name))
+                    {
+                        return;
+                    }
+                    for dependency in exported.iter().copied().flatten() {
+                        if let Some(name) = dependency.name()
+                            && !ignore.iter().any(|ignore| ignore.by_name.contains(name))
+                            && let Some(dependency_index) =
+                                best_matching_recipe_index(index, name, recipes, name_to_indices)
+                        {
+                            pending.push(dependency_index);
+                        }
+                    }
+                };
 
-            let is_direct_host_dependency = requirements
-                .host
-                .iter()
-                .any(|dependency| dependency.name() == Some(provider_name));
-            if is_direct_host_dependency {
-                if recipes[index].build().noarch.is_some() {
-                    add_run_export_targets(&provider.requirements().run_exports.noarch);
-                } else {
-                    add_run_export_targets(&provider.requirements().run_exports.strong);
-                    add_run_export_targets(&provider.requirements().run_exports.weak);
+            let own_ignore = &requirements.ignore_run_exports;
+            add_run_export_targets(&requirements.build, build_run_exports, &[own_ignore]);
+            add_run_export_targets(&requirements.host, host_run_exports, &[own_ignore]);
+
+            if let Some((staging, inherit_run_exports)) = staging {
+                let staging_ignore = &staging.ignore_run_exports;
+                // The staging build installs these in its host environment,
+                // even when this output does not inherit its run exports.
+                add_run_export_targets(&staging.build, build_run_exports, &[staging_ignore]);
+                if inherit_run_exports {
+                    add_run_export_targets(
+                        &staging.host,
+                        host_run_exports,
+                        &[staging_ignore, own_ignore],
+                    );
                 }
             }
         }
@@ -2665,6 +2689,107 @@ requirements:
             result,
             Err(TopologicalSortError::CycleDetected { packages }) if packages == "pkg-x, pkg-y"
         ));
+    }
+
+    /// An output inherits the run exports of its staging output's host
+    /// dependencies, so `--up-to` selects their local providers, unless the
+    /// output inherits with `run_exports: false` or the staging output ignores
+    /// them. The strong run exports of the staging output's build dependencies
+    /// are installed in its host environment, so they are selected even with
+    /// `run_exports: false`.
+    #[test]
+    fn test_up_to_follows_run_exports_of_staging_requirements() {
+        let render = |recipe_yaml: &str| {
+            let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+            let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
+                .unwrap()
+        };
+
+        for (staging_requirements, inherit, expected) in [
+            (
+                "{ host: [package-c] }",
+                "a-staging",
+                vec!["package-c", "package-a", "package-d"],
+            ),
+            (
+                "{ host: [package-c] }",
+                "{ from: a-staging, run_exports: false }",
+                vec!["package-c", "package-a"],
+            ),
+            (
+                "{ host: [package-c], ignore_run_exports: { from_package: [package-c] } }",
+                "a-staging",
+                vec!["package-c", "package-a"],
+            ),
+            (
+                "{ build: [package-c] }",
+                "{ from: a-staging, run_exports: false }",
+                vec!["package-c", "package-a", "package-d"],
+            ),
+        ] {
+            let mut rendered = render(&format!(
+                r#"
+recipe:
+  name: package-a
+  version: "1.0"
+
+outputs:
+  - staging:
+      name: a-staging
+    requirements: {staging_requirements}
+
+  - package:
+      name: package-a
+    inherit: {inherit}
+    build:
+      noarch: generic
+"#
+            ));
+            rendered.extend(render(
+                r#"
+package:
+  name: package-c
+  version: "1.0"
+
+build:
+  noarch: generic
+
+requirements:
+  run_exports:
+    noarch:
+      - package-d
+    strong:
+      - package-d
+"#,
+            ));
+            rendered.extend(render(
+                r#"
+package:
+  name: package-d
+  version: "1.0"
+
+build:
+  noarch: generic
+"#,
+            ));
+
+            let sorted = topological_sort_by_dependencies(
+                rendered,
+                |variant| &variant.recipe,
+                Some("package-a"),
+                true,
+            )
+            .unwrap();
+            let names: Vec<_> = sorted
+                .iter()
+                .map(|variant| variant.recipe.package.name.as_normalized())
+                .collect();
+            assert_eq!(
+                names, expected,
+                "staging requirements: {staging_requirements}, inherit: {inherit}"
+            );
+        }
     }
 
     #[test]
