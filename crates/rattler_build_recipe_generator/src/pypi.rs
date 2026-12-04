@@ -1,4 +1,3 @@
-use async_once_cell::OnceCell;
 #[cfg(feature = "cli")]
 use clap::Parser;
 use miette::{IntoDiagnostic, WrapErr};
@@ -13,10 +12,14 @@ use zip::ZipArchive;
 use super::write_recipe;
 use crate::serialize::{self, PythonTest, PythonTestInner, Test, UrlSourceElement};
 
+/// The parselmouth PyPI to conda-forge name mapping, one JSON file per
+/// normalized PyPI name.
+const PYPI_TO_CONDA_URL: &str = "https://conda-mapping.prefix.dev/pypi-to-conda-v1/conda-forge";
+
+/// A parselmouth mapping file: the conda package name for each PyPI version.
 #[derive(Deserialize)]
-struct CondaPyPiNameMapping {
-    conda_name: String,
-    pypi_name: String,
+struct PyPiToConda {
+    conda_versions: indexmap::IndexMap<String, String>,
 }
 
 /// Options for generating a Python (PyPI) recipe.
@@ -216,29 +219,6 @@ async fn extract_build_requirements(
     })
 }
 
-/// Fetch and cache the conda-forge mapping from PyPI package names to conda names.
-pub async fn conda_pypi_name_mapping() -> miette::Result<&'static HashMap<String, String>> {
-    static MAPPING: OnceCell<HashMap<String, String>> = OnceCell::new();
-    MAPPING.get_or_try_init(async {
-        let response = reqwest::get("https://raw.githubusercontent.com/conda-forge/conda-forge-bot-data/main/mappings/pypi/name_mapping.json").await
-            .into_diagnostic()
-            .context("failed to download pypi name mapping")?;
-        let mapping: Vec<CondaPyPiNameMapping> = response
-            .json()
-            .await
-            .into_diagnostic()
-            .context("failed to parse pypi name mapping")?;
-        Ok(build_name_mapping(mapping))
-    }).await
-}
-
-fn build_name_mapping(mapping: Vec<CondaPyPiNameMapping>) -> HashMap<String, String> {
-    mapping
-        .into_iter()
-        .map(|m| (m.pypi_name, m.conda_name))
-        .collect()
-}
-
 fn split_requirement(req: &str) -> (&str, &str) {
     let req = req.trim();
     let end = req
@@ -424,17 +404,48 @@ async fn fetch_pypi_metadata(
     Err(miette::miette!(error_message))
 }
 
-async fn map_requirement(
-    req: &str,
-    mapping: &HashMap<String, String>,
-    use_mapping: bool,
-) -> String {
-    if !use_mapping {
-        return req.to_string();
-    }
+/// Look up the conda-forge name of a PyPI package in the parselmouth mapping
+/// at `mapping_url`. Returns `None` when the package is not mapped or the
+/// lookup fails.
+async fn conda_name(
+    client: &reqwest::Client,
+    mapping_url: &str,
+    pypi_name: &str,
+) -> Option<String> {
+    // Normalize the name as in PEP 503, which the mapping files are named by.
+    let normalized = pypi_name
+        .to_lowercase()
+        .split(['-', '_', '.'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let url = format!("{mapping_url}/{normalized}.json");
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mapping: PyPiToConda = response
+        .json()
+        .await
+        .inspect_err(|e| tracing::warn!("failed to parse conda name mapping {url}: {e}"))
+        .ok()?;
+    // The latest PyPI version comes last.
+    mapping.conda_versions.into_values().next_back()
+}
+
+/// Replace the PyPI name in `req` with its conda-forge name, keeping the
+/// version constraint and markers. `mapping_url` is `None` when mapping is
+/// disabled.
+async fn map_requirement(req: &str, client: &reqwest::Client, mapping_url: Option<&str>) -> String {
     let (name, suffix) = split_requirement(req);
-    if let Some(mapped_name) = mapping.get(name) {
-        return format!("{mapped_name}{suffix}");
+    if let Some(mapping_url) = mapping_url
+        && !name.is_empty()
+        && let Some(conda_name) = conda_name(client, mapping_url, name).await
+    {
+        return format!("{conda_name}{suffix}");
     }
     req.to_string()
 }
@@ -900,17 +911,13 @@ pub async fn create_recipe(
         recipe.requirements.host.push("python".into());
     }
 
-    let mapping = if opts.use_mapping {
-        conda_pypi_name_mapping().await?
-    } else {
-        &HashMap::new()
-    };
+    let mapping_url = opts.use_mapping.then_some(PYPI_TO_CONDA_URL);
 
     // Check for build requirements — best-effort, fall back to just pip.
     match extract_build_requirements(&metadata.release.url, client).await {
         Ok(build_reqs) => {
             for req in build_reqs {
-                let mapped_req = map_requirement(&req, mapping, opts.use_mapping).await;
+                let mapped_req = map_requirement(&req, client, mapping_url).await;
                 recipe
                     .requirements
                     .host
@@ -930,7 +937,7 @@ pub async fn create_recipe(
     // Process runtime dependencies
     if let Some(deps) = &metadata.info.requires_dist {
         for req in deps {
-            let mapped_req = map_requirement(req, mapping, opts.use_mapping).await;
+            let mapped_req = map_requirement(req, client, mapping_url).await;
             let formatted_req = format_requirement(&mapped_req);
             recipe
                 .requirements
@@ -1067,26 +1074,47 @@ mod tests {
 
     #[tokio::test]
     async fn test_map_pypi_requirement_to_conda_name() {
-        let mapping = build_name_mapping(vec![CondaPyPiNameMapping {
-            conda_name: "pytorch".into(),
-            pypi_name: "torch".into(),
-        }]);
+        let (base_url, requested) = serve_http(|path| match path {
+            // Older versions were packaged under another name; the latest wins.
+            "/conda-forge/torch.json" => (
+                "200 OK",
+                r#"{"conda_versions": {"1.0.0": "pytorch-cpu", "2.5.0": "pytorch"}}"#.into(),
+            ),
+            "/conda-forge/pdfminer-six.json" => (
+                "200 OK",
+                r#"{"conda_versions": {"20240706": "pdfminer.six"}}"#.into(),
+            ),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mapping_url = format!("{base_url}/conda-forge");
+        let map = |req: &'static str| {
+            let (client, mapping_url) = (client.clone(), mapping_url.clone());
+            async move { map_requirement(req, &client, Some(&mapping_url)).await }
+        };
 
-        let requirement = "torch>=2";
-        let mapped = map_requirement(requirement, &mapping, true).await;
-        assert_eq!(format_requirement(&mapped), "pytorch >=2");
+        assert_eq!(format_requirement(&map("torch>=2").await), "pytorch >=2");
         assert_eq!(
-            map_requirement(requirement, &mapping, false).await,
-            requirement
-        );
-        assert_eq!(
-            map_requirement("torch>=2; python_version >= '3.10'", &mapping, true).await,
+            map("torch>=2; python_version >= '3.10'").await,
             "pytorch>=2; python_version >= '3.10'"
         );
+        // The lookup uses the normalized PyPI name.
+        assert_eq!(map("PDFMiner.six>=2024").await, "pdfminer.six>=2024");
+        // Unmapped packages keep their PyPI name.
+        assert_eq!(map("numpy>=2").await, "numpy>=2");
         assert_eq!(
-            map_requirement("numpy>=2", &mapping, true).await,
-            "numpy>=2"
+            *requested.lock().unwrap(),
+            [
+                "/conda-forge/torch.json",
+                "/conda-forge/torch.json",
+                "/conda-forge/pdfminer-six.json",
+                "/conda-forge/numpy.json"
+            ]
         );
+        // Disabled mapping makes no request.
+        assert_eq!(map_requirement("torch>=2", &client, None).await, "torch>=2");
+        assert_eq!(requested.lock().unwrap().len(), 4);
     }
 
     #[test]

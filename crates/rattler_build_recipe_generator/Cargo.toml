@@ -15,12 +15,11 @@ native-tls = ["reqwest/native-tls"]
 rustls = ["reqwest/rustls"]
 
 [dependencies]
-async-once-cell = { workspace = true }
 async-recursion = { workspace = true }
 clap = { workspace = true, optional = true }
 flate2 = { workspace = true }
 hex = { workspace = true }
-indexmap = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
 itertools = { workspace = true }
 miette = { workspace = true }
 rattler_conda_types = { workspace = true }
