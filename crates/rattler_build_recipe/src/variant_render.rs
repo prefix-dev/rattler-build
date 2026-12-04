@@ -3171,6 +3171,14 @@ outputs:
         assert_eq!(sorted[1].recipe.package.name.as_normalized(), "consumer");
     }
 
+    /// Parses and renders `recipe_yaml` with an empty variant config. Shared
+    /// by the pin-cycle tests below (issue #2762).
+    fn render_pin_cycle_recipe(recipe_yaml: &str) -> Result<Vec<RenderedVariant>, RenderError> {
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
+    }
+
     #[test]
     fn test_host_run_pin_cycle_resolves_without_error() {
         // Regression test for issue #2762: pkg-a's host: pin on pkg-b and
@@ -3205,11 +3213,7 @@ outputs:
         - ${{ pin_subpackage("pkg-a", exact=True) }}
 "#;
 
-        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
-        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
-        let rendered =
-            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
-                .unwrap();
+        let rendered = render_pin_cycle_recipe(recipe_yaml).unwrap();
 
         // Host-only fallback order: pkg-b (no host deps) before pkg-a.
         let names: Vec<_> = rendered
@@ -3271,11 +3275,7 @@ outputs:
         - ${{ pin_subpackage("pkg-a", exact=True) }}
 "#;
 
-        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
-        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
-        let rendered =
-            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
-                .unwrap();
+        let rendered = render_pin_cycle_recipe(recipe_yaml).unwrap();
 
         let names: Vec<_> = rendered
             .iter()
@@ -3321,10 +3321,7 @@ outputs:
         - ${{ pin_subpackage("pkg-x", exact=True) }}
 "#;
 
-        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
-        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
-        let result =
-            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new());
+        let result = render_pin_cycle_recipe(recipe_yaml);
 
         assert!(matches!(
             result,
@@ -3365,10 +3362,7 @@ outputs:
         - ${{ pin_subpackage("pkg-x", exact=True) }}
 "#;
 
-        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
-        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
-        let result =
-            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new());
+        let result = render_pin_cycle_recipe(recipe_yaml);
 
         assert!(matches!(
             result,
@@ -3431,10 +3425,7 @@ outputs:
         - ${{ pin_subpackage("pkg-x", exact=True) }}
 "#;
 
-        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
-        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
-        let result =
-            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new());
+        let result = render_pin_cycle_recipe(recipe_yaml);
 
         // The real cycle (pkg-x, pkg-y) must still be reported -- and reported
         // precisely, without pkg-a/pkg-b (which aren't part of any cycle) getting
