@@ -147,8 +147,11 @@ impl PyPackage {
 
     /// Build timestamp as a datetime object
     #[getter]
-    fn timestamp(&self) -> Option<jiff::Timestamp> {
-        self.index.timestamp.as_ref().map(|ts| ts.jiff_timestamp())
+    fn timestamp(&self) -> Option<crate::timestamp::PyTimestamp> {
+        self.index
+            .timestamp
+            .as_ref()
+            .map(|ts| ts.jiff_timestamp().into())
     }
 
     /// Architecture (e.g., "x86_64")

@@ -17,6 +17,7 @@ mod render;
 mod repodata_revision;
 mod stage0;
 mod stage1;
+mod timestamp;
 mod tool_config;
 mod tracing_subscriber;
 mod upload;
