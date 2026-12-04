@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.29](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.28...rattler_build_core-v0.2.29) - 2026-12-04
+
+### Fixed
+
+- handle overlong host prefixes ([#2995](https://github.com/prefix-dev/rattler-build/pull/2995))
+- *(test)* route only tested package to temp cache layer and limit concurrent downloads ([#2970](https://github.com/prefix-dev/rattler-build/pull/2970))
+- Allow pin_compatible to resolve requirements from inherited staging output ([#2978](https://github.com/prefix-dev/rattler-build/pull/2978))
+
 ## [0.2.28](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.27...rattler_build_core-v0.2.28) - 2026-12-03
 
 ### Fixed

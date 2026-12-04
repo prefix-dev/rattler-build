@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.23](https://github.com/prefix-dev/rattler-build/compare/rattler_build_script-v0.2.22...rattler_build_script-v0.2.23) - 2026-12-04
+
+### Fixed
+
+- report recipe errors in build.script instead of "Script failed to execute" ([#2974](https://github.com/prefix-dev/rattler-build/pull/2974))
+
 ## [0.2.22](https://github.com/prefix-dev/rattler-build/compare/rattler_build_script-v0.2.21...rattler_build_script-v0.2.22) - 2026-12-03
 
 ### Other
