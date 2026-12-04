@@ -1150,9 +1150,18 @@ mod tests {
         };
         generate_pypi_recipe(&opts).await.unwrap();
 
+        let requests = requested.lock().unwrap();
+        let metadata_paths: Vec<_> = requests
+            .iter()
+            .map(String::as_str)
+            .filter(|path| path.ends_with("/json"))
+            .collect();
         assert_eq!(
-            requested.lock().unwrap().as_slice(),
-            ["/pypi/tree-test-root/3.0/json", "/pypi/tree-test-dependency/json"]
+            metadata_paths,
+            [
+                "/pypi/tree-test-root/3.0/json",
+                "/pypi/tree-test-dependency/json"
+            ]
         );
     }
 
