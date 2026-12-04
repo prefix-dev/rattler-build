@@ -3172,6 +3172,281 @@ outputs:
     }
 
     #[test]
+    fn test_host_run_pin_cycle_resolves_without_error() {
+        // Regression test for issue #2762: pkg-a's host: pin on pkg-b and
+        // pkg-b's run: pin on pkg-a are different kinds, so this isn't a
+        // real build-order conflict.
+        let recipe_yaml = r#"
+schema_version: 1
+
+context:
+  version: "1.0.0"
+
+recipe:
+  name: issue-2762-repro
+
+outputs:
+  - package:
+      name: pkg-a
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-b", exact=True) }}
+
+  - package:
+      name: pkg-b
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("pkg-a", exact=True) }}
+"#;
+
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        let rendered =
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
+                .unwrap();
+
+        // Host-only fallback order: pkg-b (no host deps) before pkg-a.
+        let names: Vec<_> = rendered
+            .iter()
+            .map(|v| v.recipe.package.name.as_normalized())
+            .collect();
+        assert_eq!(names, vec!["pkg-b", "pkg-a"]);
+
+        // Both build strings resolved, and pkg-b's deferred run: pin on
+        // pkg-a got backfilled by resolve_deferred_pin_subpackages.
+        let pkg_b = &rendered[0];
+        assert!(pkg_b.recipe.build.string.as_resolved().is_some());
+        let pin = pkg_b
+            .pin_subpackages
+            .values()
+            .find(|p| p.name.as_normalized() == "pkg-a")
+            .unwrap();
+        assert!(pin.build_string.is_some());
+    }
+
+    #[test]
+    fn test_host_run_pin_cycle_chain_resolves_correctly() {
+        // pkg-a --host--> pkg-b --host--> pkg-c --run--> pkg-a
+        let recipe_yaml = r#"
+schema_version: 1
+
+context:
+  version: "1.0.0"
+
+recipe:
+  name: issue-2762-chain
+
+outputs:
+  - package:
+      name: pkg-a
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-b", exact=True) }}
+
+  - package:
+      name: pkg-b
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-c", exact=True) }}
+
+  - package:
+      name: pkg-c
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("pkg-a", exact=True) }}
+"#;
+
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        let rendered =
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
+                .unwrap();
+
+        let names: Vec<_> = rendered
+            .iter()
+            .map(|v| v.recipe.package.name.as_normalized())
+            .collect();
+        assert_eq!(names, vec!["pkg-c", "pkg-b", "pkg-a"]);
+        assert!(
+            rendered
+                .iter()
+                .all(|v| v.recipe.build.string.as_resolved().is_some())
+        );
+    }
+
+    #[test]
+    fn test_host_pin_only_cycle_still_errors() {
+        // A cycle made entirely of host: pins must still be a real error.
+        let recipe_yaml = r#"
+schema_version: 1
+
+context:
+  version: "1.0.0"
+
+recipe:
+  name: host-cycle-repro
+
+outputs:
+  - package:
+      name: pkg-x
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-y", exact=True) }}
+
+  - package:
+      name: pkg-y
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-x", exact=True) }}
+"#;
+
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        let result =
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new());
+
+        assert!(matches!(
+            result,
+            Err(RenderError::TopologicalSort(TopologicalSortError::CycleDetected { packages }))
+                if packages == "pkg-x, pkg-y"
+        ));
+    }
+
+    #[test]
+    fn test_run_pin_only_cycle_still_errors() {
+        // A cycle made entirely of exact run: pins must still be a real error.
+        let recipe_yaml = r#"
+schema_version: 1
+
+context:
+  version: "1.0.0"
+
+recipe:
+  name: run-cycle-repro
+
+outputs:
+  - package:
+      name: pkg-x
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("pkg-y", exact=True) }}
+
+  - package:
+      name: pkg-y
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("pkg-x", exact=True) }}
+"#;
+
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        let result =
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new());
+
+        assert!(matches!(
+            result,
+            Err(RenderError::TopologicalSort(TopologicalSortError::CycleDetected { packages }))
+                if packages == "pkg-x, pkg-y"
+        ));
+    }
+
+    #[test]
+    fn test_unrelated_cross_kind_pair_does_not_mask_real_cycle() {
+        // pkg-a/pkg-b form a legitimate cross-kind relationship (like issue
+        // #2762) that should resolve fine. pkg-x/pkg-y form a genuine
+        // host-only cycle. The two pairs are otherwise unrelated, but live in
+        // the same recipe -- the relaxation for the first pair must not cause
+        // the real cycle in the second pair to be missed.
+        let recipe_yaml = r#"
+schema_version: 1
+
+context:
+  version: "1.0.0"
+
+recipe:
+  name: mixed-repro
+
+outputs:
+  - package:
+      name: pkg-a
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-b", exact=True) }}
+
+  - package:
+      name: pkg-b
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("pkg-a", exact=True) }}
+
+  - package:
+      name: pkg-x
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-y", exact=True) }}
+
+  - package:
+      name: pkg-y
+      version: ${{ version }}
+    build:
+      noarch: generic
+    requirements:
+      host:
+        - ${{ pin_subpackage("pkg-x", exact=True) }}
+"#;
+
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        let result =
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new());
+
+        // The real cycle (pkg-x, pkg-y) must still be reported -- and reported
+        // precisely, without pkg-a/pkg-b (which aren't part of any cycle) getting
+        // swept in.
+        assert!(matches!(
+            result,
+            Err(RenderError::TopologicalSort(TopologicalSortError::CycleDetected { packages }))
+                if packages == "pkg-x, pkg-y"
+        ));
+    }
+
+    #[test]
     fn test_up_to_filters_transitive_deps() {
         // Test that --up-to returns only the target package and its transitive dependencies.
         // This is the scenario that previously broke: pkg-c depends on pkg-b which depends on pkg-a.
