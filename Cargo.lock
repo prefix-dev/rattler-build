@@ -5364,9 +5364,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_git"
-version = "0.3.23"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ab4d05ebd59e3a838afd4fe4e1fa5435ee504de5ca44876c326162aab6f804c"
+checksum = "3d998f1a3cd405ed873ec29c753fe65e915603ac38f53efeb1995c5c71c808d3"
 dependencies = [
  "astral-reqwest-middleware",
  "dashmap",
@@ -5383,13 +5383,14 @@ dependencies = [
  "url",
  "urlencoding",
  "which",
+ "xxhash-rust",
 ]
 
 [[package]]
 name = "rattler_index"
-version = "0.34.11"
+version = "0.34.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cbb50f8f2575f87cee51fc0d5b5dff654fa2309fbd545b4f4990689d5db53c8f"
+checksum = "d85fab3835f110356fd9622e96986dc68910a465b91aa7fac6f5c32b149115d1"
 dependencies = [
  "ahash",
  "anyhow",
@@ -8605,6 +8606,12 @@ name = "xmlparser"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66fee0b777b0f5ac1c69bb06d361268faafa61cd4682ae064a171c16c433e9e4"
+
+[[package]]
+name = "xxhash-rust"
+version = "0.8.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yaml-rust"

@@ -111,14 +111,12 @@ impl SourceCache {
         let git_cache = self.cache_dir.join("git");
         fs_err::tokio::create_dir_all(&git_cache).await?;
 
-        let checkout_options = CheckoutOptions {
-            update_submodules: source.submodules,
-            // `Some(true)` fetches LFS objects into the git database and runs
-            // the smudge filter during checkout; `Some(false)` force-skips the
-            // smudge filter so checkouts contain pointer files only.
-            lfs: Some(source.lfs),
-            ..Default::default()
-        };
+        let mut checkout_options = CheckoutOptions::default();
+        checkout_options.update_submodules = source.submodules;
+        // `Some(true)` fetches LFS objects into the git database and runs
+        // the smudge filter during checkout; `Some(false)` force-skips the
+        // smudge filter so checkouts contain pointer files only.
+        checkout_options.lfs = Some(source.lfs);
 
         let fetch_result = self
             .git_resolver

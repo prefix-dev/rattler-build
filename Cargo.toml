@@ -259,7 +259,7 @@ rattler_conda_types = { version = "0.59.1", default-features = false }
 rattler_digest = { version = "2.1", default-features = false, features = [
   "serde",
 ] }
-rattler_git = { version = "0.3.23" }
+rattler_git = { version = "0.4.0" }
 rattler_networking = { version = "0.34.11", default-features = false }
 rattler_package_streaming = { version = "0.29.0", default-features = false }
 rattler_prefix_guard = { version = "0.1.2" }
@@ -273,7 +273,7 @@ rattler = { version = "0.55.11", default-features = false, features = [
 ] }
 rattler_cache = { version = "0.12.6", default-features = false }
 rattler_config = { version = "0.14.0" }
-rattler_index = { version = "0.34.11", default-features = false }
+rattler_index = { version = "0.34.12", default-features = false }
 rattler_menuinst = "0.5.3"
 rattler_redaction = { version = "0.2.8", default-features = false }
 rattler_repodata_gateway = { version = "0.38.7", default-features = false, features = [
