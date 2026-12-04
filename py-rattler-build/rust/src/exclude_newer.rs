@@ -6,6 +6,8 @@ use rattler_conda_types::{ChannelUrl, PackageName};
 use rattler_redaction::Redact;
 use rattler_solve::{ExcludeNewer, TimestampPolicy};
 
+use crate::timestamp::PyTimestamp;
+
 /// A validated cutoff policy shared by builds, tests, and debug sessions.
 #[pyclass(name = "ExcludeNewer", from_py_object)]
 #[derive(Clone)]
@@ -18,9 +20,9 @@ impl PyExcludeNewer {
     #[new]
     #[pyo3(signature = (cutoff=None, *, packages=None, channels=None, include_unknown_timestamp=false))]
     fn new(
-        cutoff: Option<Timestamp>,
-        packages: Option<HashMap<String, Option<Timestamp>>>,
-        channels: Option<HashMap<String, Option<Timestamp>>>,
+        cutoff: Option<PyTimestamp>,
+        packages: Option<HashMap<String, Option<PyTimestamp>>>,
+        channels: Option<HashMap<String, Option<PyTimestamp>>>,
         include_unknown_timestamp: bool,
     ) -> PyResult<Self> {
         Ok(Self {
@@ -31,9 +33,9 @@ impl PyExcludeNewer {
 
 /// Convert Python cutoff arguments without enabling filtering for an empty policy.
 fn exclude_newer_policy(
-    cutoff: Option<Timestamp>,
-    packages: Option<HashMap<String, Option<Timestamp>>>,
-    channels: Option<HashMap<String, Option<Timestamp>>>,
+    cutoff: Option<PyTimestamp>,
+    packages: Option<HashMap<String, Option<PyTimestamp>>>,
+    channels: Option<HashMap<String, Option<PyTimestamp>>>,
     include_unknown_timestamp: bool,
 ) -> PyResult<Option<ExcludeNewer>> {
     let packages = packages.unwrap_or_default();
@@ -42,7 +44,7 @@ fn exclude_newer_policy(
         return Ok(None);
     }
 
-    let mut policy = ExcludeNewer::from_datetime(cutoff.unwrap_or(Timestamp::MAX))
+    let mut policy = ExcludeNewer::from_datetime(cutoff.map_or(Timestamp::MAX, Into::into))
         .with_timestamp_policy(if include_unknown_timestamp {
             TimestampPolicy::AllowMissing
         } else {
@@ -53,7 +55,7 @@ fn exclude_newer_policy(
         let package = PackageName::from_str(&name).map_err(|err| {
             PyValueError::new_err(format!("invalid ExcludeNewer package name {name:?}: {err}"))
         })?;
-        policy = policy.with_package_cutoff(package, cutoff.unwrap_or(Timestamp::MAX));
+        policy = policy.with_package_cutoff(package, cutoff.map_or(Timestamp::MAX, Into::into));
     }
     for (channel, cutoff) in channels {
         let url = url::Url::parse(&channel).map_err(|err| {
@@ -67,7 +69,7 @@ fn exclude_newer_policy(
         // Repodata records use the normalized base URL with credentials
         // redacted. Match that key while leaving transport URLs untouched.
         let channel = ChannelUrl::from(url).url().clone().redact().to_string();
-        policy = policy.with_channel_cutoff(channel, cutoff.unwrap_or(Timestamp::MAX));
+        policy = policy.with_channel_cutoff(channel, cutoff.map_or(Timestamp::MAX, Into::into));
     }
     Ok(Some(policy))
 }

@@ -5,13 +5,13 @@
 
 use std::path::PathBuf;
 
-use jiff::Timestamp;
 use pyo3::prelude::*;
 use rattler_build_package::{ArchiveType, FileCollector, FileEntry, PackageBuilder, PackageConfig};
 use rattler_conda_types::package::{BuildString, IndexJson};
 use rattler_conda_types::{NoArchType, PackageName, Subdir, VersionWithSource};
 
 use crate::error::RattlerBuildError;
+use crate::timestamp::PyTimestamp;
 
 /// Archive type for conda packages
 #[pyclass(name = "ArchiveType", eq, eq_int, from_py_object)]
@@ -262,10 +262,12 @@ pub fn assemble_package_py(
     // Build options
     compression_level: u8,
     archive_type: Option<PyArchiveType>,
-    timestamp: Option<Timestamp>,
+    timestamp: Option<PyTimestamp>,
     compression_threads: Option<usize>,
     detect_prefix: bool,
 ) -> PyResult<PyPackageOutput> {
+    let timestamp: Option<jiff::Timestamp> = timestamp.map(Into::into);
+
     // Parse and validate inputs
     let pkg_name = PackageName::try_from(name)
         .map_err(|e| RattlerBuildError::Other(format!("Invalid package name: {}", e)))?;
