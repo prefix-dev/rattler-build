@@ -258,20 +258,60 @@ fn extract_pin_subpackages(recipe: &Stage1Recipe) -> BTreeMap<NormalizedKey, Pin
         .collect()
 }
 
+/// Finds the already-rendered sibling variant that best matches
+/// `full_combination` among all renders of `pin_name`.
+///
+/// When there are multiple variants of the pinned package (e.g., pillow for
+/// python 3.10, 3.11, 3.12), we match by finding the one whose
+/// `full_combination` matches the current variant's `full_combination`. This
+/// ensures that e.g. pillow-tests (python=3.11) pins to pillow (python=3.11),
+/// not pillow (python=3.10).
+fn find_pinned_variant<'a>(
+    pin_name: &rattler_conda_types::PackageName,
+    full_combination: &BTreeMap<NormalizedKey, Variable>,
+    all_rendered: &'a [RenderedVariant],
+) -> Option<&'a RenderedVariant> {
+    let matching_variants: Vec<_> = all_rendered
+        .iter()
+        .filter(|v| &v.recipe.package.name == pin_name)
+        .collect();
+
+    if matching_variants.len() <= 1 {
+        // Only one variant (or none), use it directly
+        matching_variants.first().copied()
+    } else {
+        // Multiple variants - find the one whose full_combination matches ours
+        // We look for the variant with the most matching keys from our combination
+        matching_variants
+            .iter()
+            .max_by_key(|v| {
+                // Count how many keys match between our combination and this variant's combination
+                full_combination
+                    .iter()
+                    .filter(|(key, value)| v.full_combination.get(*key) == Some(*value))
+                    .count()
+            })
+            .copied()
+    }
+}
+
 /// Add pin_subpackage information to the variant map for hash computation
 ///
 /// For each exact pin_subpackage dependency, we need to add it to the variant
 /// so that the hash includes this information. This ensures that packages with
 /// different pinned dependencies get different hashes.
 ///
-/// When there are multiple variants of the pinned package, we match by finding the one
-/// whose `full_combination` matches the current variant's `full_combination`. This ensures
-/// that e.g. pillow-tests (python=3.11) pins to pillow (python=3.11), not pillow (python=3.10).
-///
 /// This function also updates `pin_subpackages` with the actual version and build_string
-/// from the matched pinned variant.
+/// from the matched pinned variant, when that variant's build string is already resolved.
 ///
-/// Returns an error if a pinned package cannot be found in the rendered outputs.
+/// Returns an error if a pinned package cannot be found at all among the rendered
+/// outputs. A pinned package that exists but whose build string is not resolved *yet*
+/// is left alone (its placeholder stays in `pin_subpackages`, and nothing is added to
+/// `variant` for it): this happens when a cross-kind (`host:` vs `run:`) dependency
+/// cycle forces this output to be processed before it -- see [`validate_no_cycles`].
+/// [`resolve_deferred_pin_subpackages`] fills it in afterwards, once every output's
+/// build string is final, without retroactively changing this output's already-computed
+/// hash.
 fn add_pins_to_variant(
     self_name: &rattler_conda_types::PackageName,
     variant: &mut BTreeMap<NormalizedKey, Variable>,
@@ -285,34 +325,69 @@ fn add_pins_to_variant(
             continue;
         }
 
-        // Find the rendered variant for this pinned package.
-        // When there are multiple variants (e.g., pillow for python 3.10, 3.11, 3.12),
-        // we need to find the one whose full_combination matches ours.
-        let matching_variants: Vec<_> = all_rendered
-            .iter()
-            .filter(|v| v.recipe.package.name == pin_info.name)
-            .collect();
-
-        let pinned_variant = if matching_variants.len() <= 1 {
-            // Only one variant (or none), use it directly
-            matching_variants.first().copied()
-        } else {
-            // Multiple variants - find the one whose full_combination matches ours
-            // We look for the variant with the most matching keys from our combination
-            matching_variants
-                .iter()
-                .max_by_key(|v| {
-                    // Count how many keys match between our combination and this variant's combination
-                    full_combination
-                        .iter()
-                        .filter(|(key, value)| v.full_combination.get(*key) == Some(*value))
-                        .count()
-                })
-                .copied()
+        let Some(pinned_variant) =
+            find_pinned_variant(&pin_info.name, full_combination, all_rendered)
+        else {
+            return Err(RenderError::MissingOutput {
+                package: pin_info.name.as_normalized().to_string(),
+            });
         };
 
-        if let Some(pinned_variant) = pinned_variant {
-            // Update pin_info with the actual version and build_string from the pinned package
+        let Some(build_string) = pinned_variant.recipe.build.string.as_resolved() else {
+            continue;
+        };
+
+        // Update pin_info with the actual version and build_string from the pinned package
+        pin_info.version = pinned_variant.recipe.package.version.clone();
+        pin_info.build_string = Some(build_string.to_string());
+
+        // Add the pinned package to the variant with format "version build_string"
+        variant.insert(
+            pin_name.clone(),
+            Variable::from(format!("{} {}", pin_info.version, build_string)),
+        );
+    }
+    Ok(())
+}
+
+/// Fills in version/build_string for any pin_subpackage left unresolved by
+/// [`add_pins_to_variant`] because its target had not been processed yet --
+/// specifically, the `run:` side of a cross-kind (`host:` vs `run:`)
+/// dependency cycle (see [`validate_no_cycles`]). Called once every output's
+/// build string is final, so every pin now resolves.
+///
+/// This only updates the rendered dependency metadata (used later to
+/// substitute `pin_subpackage` calls in the final recipe), not the hash: the
+/// owning output's hash was already finalized without this value, and a
+/// cross-kind cycle means it is not possible for every mutually-pinning
+/// output to reflect the other's hash anyway.
+///
+/// Returns an error if a pinned package genuinely does not exist among the
+/// rendered outputs.
+fn resolve_deferred_pin_subpackages(results: &mut [RenderedVariant]) -> Result<(), RenderError> {
+    let has_deferred = results.iter().any(|r| {
+        r.pin_subpackages
+            .values()
+            .any(|pin| pin.build_string.is_none())
+    });
+    if !has_deferred {
+        return Ok(());
+    }
+
+    let snapshot = results.to_vec();
+
+    for result in results.iter_mut() {
+        for pin_info in result.pin_subpackages.values_mut() {
+            if pin_info.build_string.is_some() {
+                continue;
+            }
+
+            let pinned_variant =
+                find_pinned_variant(&pin_info.name, &result.full_combination, &snapshot)
+                    .ok_or_else(|| RenderError::MissingOutput {
+                        package: pin_info.name.as_normalized().to_string(),
+                    })?;
+
             pin_info.version = pinned_variant.recipe.package.version.clone();
             pin_info.build_string = pinned_variant
                 .recipe
@@ -320,21 +395,9 @@ fn add_pins_to_variant(
                 .string
                 .as_resolved()
                 .map(|s| s.to_string());
-
-            // Add the pinned package to the variant with format "version build_string"
-            let variant_value = if let Some(build_string) = &pin_info.build_string {
-                format!("{} {}", pin_info.version, build_string)
-            } else {
-                unreachable!("Should not happen when topological ordering succeeded");
-            };
-
-            variant.insert(pin_name.clone(), Variable::from(variant_value));
-        } else {
-            return Err(RenderError::MissingOutput {
-                package: pin_info.name.as_normalized().to_string(),
-            });
         }
     }
+
     Ok(())
 }
 
@@ -372,10 +435,24 @@ pub fn topological_sort_variants(
     let recipes: Vec<&Stage1Recipe> = variants.iter().map(|v| &v.recipe).collect();
     let name_to_indices = build_recipe_name_index(&recipes);
 
-    // Validate there are no cycles (uses petgraph toposort internally)
+    // Each kind must be acyclic on its own (see `validate_no_cycles`).
     validate_no_cycles(&recipes, &name_to_indices)?;
 
-    stable_topological_sort(variants, &name_to_indices)
+    // Prefer today's combined host+run order when it's achievable: unchanged
+    // for every recipe that doesn't mix a `host:` and `run:` pin into a
+    // cycle. The check above already ruled out a same-kind cycle, so a
+    // failure here can only be a cross-kind one (see issue #2762); fall back
+    // to the host/build-only order, which `resolve_deferred_pin_subpackages`
+    // (called after hash finalization) backfills the run-ish pins for.
+    let use_host_only_order =
+        build_recipe_dependency_graph(&recipes, &name_to_indices, extract_dependency_names)
+            .is_err();
+
+    if use_host_only_order {
+        stable_topological_sort(variants, &name_to_indices, extract_host_dependency_names)
+    } else {
+        stable_topological_sort(variants, &name_to_indices, extract_dependency_names)
+    }
 }
 
 /// Sort items with [`Stage1Recipe`]s topologically by their dependencies.
@@ -399,8 +476,22 @@ pub fn topological_sort_by_dependencies<T>(
 
     let recipes: Vec<&Stage1Recipe> = items.iter().map(&get_recipe).collect();
     let name_to_indices = build_recipe_name_index(&recipes);
+
+    // Each kind must be acyclic on its own (see `validate_no_cycles`).
+    validate_no_cycles(&recipes, &name_to_indices)?;
+
+    // Same fallback as `topological_sort_variants`: prefer the combined
+    // order, and fall back to the host/build-only one for a cross-kind cycle
+    // (already ruled out as a real error above).
     let (graph, idx_to_node, toposorted) =
-        build_recipe_dependency_graph(&recipes, &name_to_indices)?;
+        match build_recipe_dependency_graph(&recipes, &name_to_indices, extract_dependency_names) {
+            Ok(result) => result,
+            Err(_) => build_recipe_dependency_graph(
+                &recipes,
+                &name_to_indices,
+                extract_host_dependency_names,
+            )?,
+        };
 
     let sorted_item_indices: Vec<usize> = if let Some(up_to) = up_to {
         filter_up_to(
@@ -430,12 +521,14 @@ pub fn topological_sort_by_dependencies<T>(
     Ok(result)
 }
 
-/// Build a dependency graph from a slice of recipes.
+/// Build a dependency graph from a slice of recipes, using `dependency_names`
+/// to decide which package names create an edge for each recipe.
 ///
 /// Returns the graph and a mapping from item index to node index.
 fn build_recipe_graph(
     recipes: &[&Stage1Recipe],
     name_to_indices: &BTreeMap<rattler_conda_types::PackageName, Vec<usize>>,
+    dependency_names: impl Fn(&Stage1Recipe) -> Vec<rattler_conda_types::PackageName>,
 ) -> (DiGraph<usize, ()>, Vec<NodeIndex>) {
     let mut graph = DiGraph::<usize, ()>::new();
     let mut idx_to_node: Vec<NodeIndex> = Vec::with_capacity(recipes.len());
@@ -448,7 +541,7 @@ fn build_recipe_graph(
     for (idx, recipe) in recipes.iter().enumerate() {
         let current_name = &recipe.package.name;
 
-        for dep_name in extract_dependency_names(recipe) {
+        for dep_name in dependency_names(recipe) {
             if &dep_name == current_name {
                 continue;
             }
@@ -533,25 +626,39 @@ fn stable_toposort(
     Ok(sorted)
 }
 
-/// Build a dependency graph and perform a stable topological sort.
+/// Build a dependency graph and perform a stable topological sort, using
+/// `dependency_names` to decide which package names create an edge.
 ///
 /// Returns the graph, node mapping, and sorted item indices.
 fn build_recipe_dependency_graph(
     recipes: &[&Stage1Recipe],
     name_to_indices: &BTreeMap<rattler_conda_types::PackageName, Vec<usize>>,
+    dependency_names: impl Fn(&Stage1Recipe) -> Vec<rattler_conda_types::PackageName>,
 ) -> Result<RecipeDependencyGraph, TopologicalSortError> {
-    let (graph, idx_to_node) = build_recipe_graph(recipes, name_to_indices);
+    let (graph, idx_to_node) = build_recipe_graph(recipes, name_to_indices, dependency_names);
     let sorted = stable_toposort(&graph, &idx_to_node, recipes, name_to_indices)?;
     Ok((graph, idx_to_node, sorted))
 }
 
 /// Validate that there are no dependency cycles among the recipes.
+///
+/// `host:`/`build:` dependencies and exact `pin_subpackage` references
+/// outside them (from `run:`/`run_exports:`/`run_constraints:`) are checked
+/// *independently*: a cycle is only an error when it exists using edges of a
+/// single kind alone. A cycle that only exists by combining both -- e.g.
+/// output A's `host:` exactly pins output B, while B's `run:` exactly pins A
+/// back -- is not a real build-order conflict (a `run:` pin only needs the
+/// pinned package's *rendered* build string, not a guarantee that it was
+/// already built) and is not an error; see
+/// <https://github.com/prefix-dev/rattler-build/issues/2762>. Callers that
+/// need an actual order for such a recipe fall back to the host/build-only
+/// one -- see [`topological_sort_variants`] and [`topological_sort_by_dependencies`].
 fn validate_no_cycles(
     recipes: &[&Stage1Recipe],
     name_to_indices: &BTreeMap<rattler_conda_types::PackageName, Vec<usize>>,
 ) -> Result<(), TopologicalSortError> {
-    let (graph, idx_to_node) = build_recipe_graph(recipes, name_to_indices);
-    stable_toposort(&graph, &idx_to_node, recipes, name_to_indices)?;
+    build_recipe_dependency_graph(recipes, name_to_indices, extract_host_dependency_names)?;
+    build_recipe_dependency_graph(recipes, name_to_indices, extract_run_pin_dependency_names)?;
     Ok(())
 }
 
@@ -810,9 +917,15 @@ fn variant_dependencies_are_added(
 /// `pillow(3.10), pillow-tests(3.10), pillow(3.11), pillow-tests(3.11)`.
 /// When every hard-ready variant is waiting on a soft runtime dependency, the
 /// first hard-ready variant is selected to break the runtime cycle.
+///
+/// `hard_names` decides which dependency names are treated as hard (must be
+/// emitted first): callers pass [`extract_dependency_names`] normally, or
+/// [`extract_host_dependency_names`] alone as the fallback for a recipe whose
+/// combined graph has a cross-kind cycle (see `validate_no_cycles`).
 fn stable_topological_sort(
     variants: Vec<RenderedVariant>,
     name_to_indices: &BTreeMap<rattler_conda_types::PackageName, Vec<usize>>,
+    hard_names: impl Fn(&Stage1Recipe) -> Vec<rattler_conda_types::PackageName>,
 ) -> Result<Vec<RenderedVariant>, TopologicalSortError> {
     let mut sorted_variants = Vec::new();
     let mut added = vec![false; variants.len()];
@@ -828,7 +941,7 @@ fn stable_topological_sort(
                     &variants,
                     name_to_indices,
                     &added,
-                    extract_dependency_names(&variants[index].recipe),
+                    hard_names(&variants[index].recipe),
                 )
             {
                 continue;
@@ -1217,6 +1330,10 @@ fn render_with_empty_combinations(
         finalize_build_string_single(&mut results[i], config)?;
     }
 
+    // Resolve any pin_subpackage left unresolved by a cross-kind (host vs
+    // run) dependency cycle, now that every output's build string is final.
+    resolve_deferred_pin_subpackages(&mut results)?;
+
     Ok(results)
 }
 
@@ -1297,19 +1414,14 @@ fn extract_soft_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_typ
         .collect()
 }
 
-/// Extract the package names a recipe must be built after.
-///
-/// Collects build/host deps, pin_subpackage refs from run/run_exports, and
-/// *exact* pin_subpackage refs from run_constraints (non-exact constraints only
-/// pin a version, so they impose no build-order edge; see issue #2531).
+/// Extract the names of `build:`/`host:` dependencies: packages that must
+/// already be physically built, to install into this output's build/host
+/// environment.
 ///
 /// May contain duplicates, which is fine for graph construction.
-fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::PackageName> {
-    let requirements = recipe.requirements();
-
-    // Collect names from build/host dependencies (needed at build time),
-    // including those of the staging caches that are built for this output.
-    let build_host = requirements
+fn extract_host_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::PackageName> {
+    recipe
+        .requirements()
         .build_host()
         .chain(
             recipe
@@ -1317,10 +1429,24 @@ fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::P
                 .iter()
                 .flat_map(|cache| cache.requirements.build_host()),
         )
-        .filter_map(|dep| dep.name().cloned());
+        .filter_map(|dep| dep.name().cloned())
+        .collect()
+}
 
-    // pin_subpackage refs in run/run_exports must be built first to resolve the
-    // pin. Plain run deps aren't needed at build time and may form cycles.
+/// Extract the names of exact `pin_subpackage` references outside
+/// `build:`/`host:`: from `run:`, `run_exports:`, and *exact*
+/// `run_constraints:` (non-exact constraints only pin a version, so they
+/// impose no build-order edge; see issue #2531).
+///
+/// These only need the pinned package's *rendered* build string, not a
+/// guarantee that it was already built -- see [`validate_no_cycles`].
+///
+/// May contain duplicates, which is fine for graph construction.
+fn extract_run_pin_dependency_names(
+    recipe: &Stage1Recipe,
+) -> Vec<rattler_conda_types::PackageName> {
+    let requirements = recipe.requirements();
+
     let run_pin_subpackages = requirements
         .run
         .iter()
@@ -1330,10 +1456,6 @@ fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::P
             _ => None,
         });
 
-    // Only *exact* run_constraints pins create an edge: they need the
-    // constrained package's build string. Non-exact constraints only pin a
-    // version (known from the recipe), so edging them produces false cycles
-    // (e.g. openblas runs on libopenblas, libopenblas run-constrains openblas).
     // See https://github.com/prefix-dev/rattler-build/issues/2531.
     let run_constraint_pin_subpackages =
         requirements
@@ -1346,9 +1468,22 @@ fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::P
                 _ => None,
             });
 
-    build_host
-        .chain(run_pin_subpackages)
+    run_pin_subpackages
         .chain(run_constraint_pin_subpackages)
+        .collect()
+}
+
+/// Extract the package names a recipe must be built after: the union of
+/// [`extract_host_dependency_names`] and [`extract_run_pin_dependency_names`].
+///
+/// This mixes two different kinds of requirement; use the two functions above
+/// directly where the distinction matters (see [`validate_no_cycles`]).
+///
+/// May contain duplicates, which is fine for graph construction.
+fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::PackageName> {
+    extract_host_dependency_names(recipe)
+        .into_iter()
+        .chain(extract_run_pin_dependency_names(recipe))
         .collect()
 }
 
@@ -1629,6 +1764,10 @@ fn render_with_variants(
         // Finalize build string with complete pin information
         finalize_build_string_single(&mut results[i], &config)?;
     }
+
+    // Resolve any pin_subpackage left unresolved by a cross-kind (host vs
+    // run) dependency cycle, now that every output's build string is final.
+    resolve_deferred_pin_subpackages(&mut results)?;
 
     Ok(results)
 }
