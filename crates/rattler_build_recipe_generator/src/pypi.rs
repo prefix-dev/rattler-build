@@ -216,7 +216,7 @@ async fn extract_build_requirements(
     })
 }
 
-/// Fetch and cache the conda-forge mapping from conda package names to PyPI names.
+/// Fetch and cache the conda-forge mapping from PyPI package names to conda names.
 pub async fn conda_pypi_name_mapping() -> miette::Result<&'static HashMap<String, String>> {
     static MAPPING: OnceCell<HashMap<String, String>> = OnceCell::new();
     MAPPING.get_or_try_init(async {
@@ -228,8 +228,15 @@ pub async fn conda_pypi_name_mapping() -> miette::Result<&'static HashMap<String
             .await
             .into_diagnostic()
             .context("failed to parse pypi name mapping")?;
-        Ok(mapping.into_iter().map(|m| (m.conda_name, m.pypi_name)).collect())
+        Ok(build_name_mapping(mapping))
     }).await
+}
+
+fn build_name_mapping(mapping: Vec<CondaPyPiNameMapping>) -> HashMap<String, String> {
+    mapping
+        .into_iter()
+        .map(|m| (m.pypi_name, m.conda_name))
+        .collect()
 }
 
 fn split_requirement(req: &str) -> (&str, &str) {
@@ -425,12 +432,9 @@ async fn map_requirement(
     if !use_mapping {
         return req.to_string();
     }
-    // Get base package name without markers/version
-    if let Some(base_name) = req.split([' ', ';']).next()
-        && let Some(mapped_name) = mapping.get(base_name)
-    {
-        // Replace the package name but keep version and markers
-        return req.replacen(base_name, mapped_name, 1).to_string();
+    let (name, suffix) = split_requirement(req);
+    if let Some(mapped_name) = mapping.get(name) {
+        return format!("{mapped_name}{suffix}");
     }
     req.to_string()
 }
@@ -1059,6 +1063,30 @@ mod tests {
             }
         });
         (base_url, requested)
+    }
+
+    #[tokio::test]
+    async fn test_map_pypi_requirement_to_conda_name() {
+        let mapping = build_name_mapping(vec![CondaPyPiNameMapping {
+            conda_name: "pytorch".into(),
+            pypi_name: "torch".into(),
+        }]);
+
+        let requirement = "torch>=2";
+        let mapped = map_requirement(requirement, &mapping, true).await;
+        assert_eq!(format_requirement(&mapped), "pytorch >=2");
+        assert_eq!(
+            map_requirement(requirement, &mapping, false).await,
+            requirement
+        );
+        assert_eq!(
+            map_requirement("torch>=2; python_version >= '3.10'", &mapping, true).await,
+            "pytorch>=2; python_version >= '3.10'"
+        );
+        assert_eq!(
+            map_requirement("numpy>=2", &mapping, true).await,
+            "numpy>=2"
+        );
     }
 
     #[test]
