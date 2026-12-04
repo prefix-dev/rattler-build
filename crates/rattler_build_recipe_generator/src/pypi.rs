@@ -1007,6 +1007,7 @@ pub async fn generate_pypi_recipe(opts: &PyPIOpts) -> miette::Result<()> {
             if !dep.is_empty() && !PathBuf::from(dep).exists() {
                 let opts = PyPIOpts {
                     package: dep.to_string(),
+                    version: None,
                     ..opts.clone()
                 };
                 generate_pypi_recipe(&opts).await?;
@@ -1139,6 +1140,56 @@ mod tests {
                 .lock()
                 .unwrap()
                 .contains(&"/pypi/idna/json".to_string())
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_only_pins_root_version() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, version, requires_dist) = match path {
+                "/pypi/tree-test-root/3.0/json" => {
+                    ("tree-test-root", "3.0", vec!["tree-test-dependency"])
+                }
+                "/pypi/tree-test-dependency/json" => ("tree-test-dependency", "2.10", vec![]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let urls = serde_json::json!([{
+                "filename": format!("{name}-{version}.tar.gz"),
+                "url": "/sdist.tar.gz",
+                "digests": {}
+            }]);
+            let body = serde_json::json!({
+                "info": {"name": name, "version": version, "requires_dist": requires_dist},
+                "urls": urls,
+                "releases": {version: urls}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-test-root".into(),
+            version: Some("3.0".into()),
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+        generate_pypi_recipe(&opts).await.unwrap();
+
+        let requests = requested.lock().unwrap();
+        let metadata_paths: Vec<_> = requests
+            .iter()
+            .map(String::as_str)
+            .filter(|path| path.ends_with("/json"))
+            .collect();
+        assert_eq!(
+            metadata_paths,
+            [
+                "/pypi/tree-test-root/3.0/json",
+                "/pypi/tree-test-dependency/json"
+            ]
         );
     }
 
