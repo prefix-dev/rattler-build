@@ -133,7 +133,7 @@ const HOST_PREFIX_LENGTH: usize = 255;
 
 /// Host prefix directory under `build_dir` for the given platform. Windows
 /// uses the short `h_env`; other platforms pad `host_env` with `_placehold`
-/// repetitions so the absolute prefix path is 255 characters long.
+/// repetitions up to 255 bytes. Longer paths are left unpadded.
 pub fn padded_host_prefix(build_dir: &Path, platform: Subdir) -> PathBuf {
     if platform.is_windows() {
         build_dir.join("h_env")
@@ -145,9 +145,9 @@ pub fn padded_host_prefix(build_dir: &Path, platform: Subdir) -> PathBuf {
             placeholder.push_str(placeholder_template);
         }
 
-        let placeholder = placeholder
-            [0..HOST_PREFIX_LENGTH - build_dir.join("host_env").as_os_str().len()]
-            .to_string();
+        let padding_length =
+            HOST_PREFIX_LENGTH.saturating_sub(build_dir.join("host_env").as_os_str().len());
+        let placeholder = &placeholder[..padding_length];
 
         build_dir.join(format!("host_env{placeholder}"))
     }
@@ -473,6 +473,16 @@ mod tests {
         assert_eq!(
             padded_host_prefix(&build_dir, Subdir::Win64),
             build_dir.join("h_env")
+        );
+    }
+
+    #[test]
+    fn padded_host_prefix_leaves_overlong_paths_unpadded() {
+        let build_dir = PathBuf::from("a".repeat(130)).join("b".repeat(130));
+
+        assert_eq!(
+            padded_host_prefix(&build_dir, Subdir::Linux64),
+            build_dir.join("host_env")
         );
     }
 
