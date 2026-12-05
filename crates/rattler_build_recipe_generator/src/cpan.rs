@@ -842,8 +842,11 @@ mod tests {
                         ("200 OK", r#"{"distribution":"DBD-SQLite"}"#)
                     } else if path.starts_with("/v1/module/_search?") {
                         ("200 OK", r#"{"hits":{"total":0,"hits":[]}}"#)
+                    } else if path.starts_with("/v1/release/") {
+                        // MetaCPAN v1 answers /v1/release/{distribution}/{version} with
+                        // 200 and a null release instead of the requested release
+                        ("200 OK", r#"{"release":null,"took":1,"total":0}"#)
                     } else {
-                        // MetaCPAN v1 returns 404 for /v1/release/{distribution}/{version}
                         ("404 Not Found", r#"{"code":404,"message":"Not found"}"#)
                     };
 
