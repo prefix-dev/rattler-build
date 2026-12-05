@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use rattler_shell::shell::{self, Shell};
 
 use super::{CommandSpec, ShellDialect};
+use crate::interpreter::{InterpreterSearchScope, find_interpreter};
 use crate::{ExecutionContext, PrefixLayout};
 
 pub(crate) struct BashDialect;
@@ -38,9 +39,16 @@ set -x
     fn command_to_run_script(
         &self,
         build_script_path: &Path,
-        _context: &ExecutionContext,
+        context: &ExecutionContext,
     ) -> CommandSpec {
-        CommandSpec::new("bash", [build_script_path.to_string_lossy().into_owned()])
+        // Activation runs inside the script, too late to choose its interpreter,
+        // so use the build environment's `bash` when it has one. The host prefix
+        // is skipped because its `bash` may target another platform.
+        let bash = find_interpreter("bash", context, InterpreterSearchScope::build_only())
+            .map_or("bash".to_string(), |path| {
+                path.to_string_lossy().into_owned()
+            });
+        CommandSpec::new(bash, [build_script_path.to_string_lossy().into_owned()])
     }
 
     fn replacements_template(&self) -> &'static str {
