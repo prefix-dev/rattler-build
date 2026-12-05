@@ -909,6 +909,26 @@ fn find_rattler_sandbox(runtime: &RuntimeEnv) -> Option<PathBuf> {
         .next()
 }
 
+/// Replaces each key of `replacements` in `text` with its value, shown in
+/// magenta when `highlight` is set.
+fn apply_replacements(
+    text: &str,
+    replacements: &HashMap<String, String>,
+    highlight: bool,
+) -> String {
+    replacements
+        .iter()
+        .fold(text.to_string(), |acc, (from, to)| {
+            acc.replace(
+                from,
+                &console::style(to)
+                    .magenta()
+                    .force_styling(highlight)
+                    .to_string(),
+            )
+        })
+}
+
 /// Spawns a process and replaces the given strings in the output with the given replacements.
 /// This is used to replace the host prefix with $PREFIX and the build prefix with $BUILD_PREFIX
 #[allow(clippy::too_many_arguments)]
@@ -961,9 +981,7 @@ pub(crate) async fn run_process_with_replacements(
     while let Some(line) = process.next_line().await {
         match line {
             Ok(line) => {
-                let filtered_line = replacements
-                    .iter()
-                    .fold(line.text, |acc, (from, to)| acc.replace(from, to));
+                let filtered_line = apply_replacements(&line.text, replacements, false);
 
                 if line.is_stderr {
                     stderr_log.push_str(&filtered_line);
@@ -981,7 +999,12 @@ pub(crate) async fn run_process_with_replacements(
                     tracing::warn!("Failed to write newline to build log: {:?}", e);
                 }
 
-                tracing::info!("{}", filtered_line);
+                // Highlight the substituted placeholders in the terminal, so they
+                // are not mistaken for literal text in the build output.
+                tracing::info!(
+                    "{}",
+                    apply_replacements(&line.text, replacements, console::colors_enabled_stderr())
+                );
             }
             Err(e) => {
                 tracing::warn!("Error reading output: {:?}", e);
@@ -1719,6 +1742,21 @@ mod tests {
             assert!(!content.contains("RAW_PREFIX"), "got:\n{content}");
             assert!(!content.contains("raw-secret"), "got:\n{content}");
         }
+    }
+
+    #[test]
+    fn test_apply_replacements_highlights_placeholders() {
+        let replacements = HashMap::from([("/bld/host".to_string(), "$PREFIX".to_string())]);
+        let line = "cp /bld/host/lib/a.so $PREFIX/lib";
+        assert_eq!(
+            apply_replacements(line, &replacements, false),
+            "cp $PREFIX/lib/a.so $PREFIX/lib"
+        );
+        // Only the substituted placeholder is highlighted, not the literal one.
+        assert_eq!(
+            apply_replacements(line, &replacements, true),
+            "cp \u{1b}[35m$PREFIX\u{1b}[0m/lib/a.so $PREFIX/lib"
+        );
     }
 
     /// The PowerShell prologue is written verbatim into the generated script
