@@ -293,6 +293,13 @@ grep -i error conda_build.log
 grep -i "undefined reference" conda_build.log
 ```
 
+In the build output, rattler-build replaces the paths of the host prefix, the
+build prefix and the work directory with `$PREFIX`, `$BUILD_PREFIX` and
+`$SRC_DIR` (`%PREFIX%` and so on on Windows), and secrets with `********`. In
+the terminal these substituted placeholders are shown in magenta, so you can
+tell them apart from a literal `$PREFIX` printed by the build. The log file
+contains plain text.
+
 ## Debugging with AI Agents
 
 The `debug` subcommands are designed to work well with AI coding agents (Claude
