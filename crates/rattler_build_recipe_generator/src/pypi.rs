@@ -232,6 +232,14 @@ fn split_requirement(req: &str) -> (&str, &str) {
 fn format_requirement(req: &str) -> String {
     let (name, version) = split_requirement(req);
 
+    // Drop PEP 508 extras (`uvicorn[standard]`); they are not valid in a conda
+    // match spec.
+    let version = version.trim_start();
+    let version = version
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map_or(version, |(_, rest)| rest);
+
     // Handle markers separately
     if let Some((version, marker)) = version.split_once(';') {
         let version = version.trim();
@@ -1157,6 +1165,23 @@ mod tests {
         assert_eq!(
             format_requirement("numpy>=2.0.0; extra == 'foo'"),
             "numpy >=2.0.0 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[test]
+    fn test_format_requirement_strips_extras() {
+        assert_eq!(format_requirement("uvicorn[standard]"), "uvicorn");
+        assert_eq!(
+            format_requirement("uvicorn[standard]>=0.12.0"),
+            "uvicorn >=0.12.0"
+        );
+        assert_eq!(
+            format_requirement("requests [socks, security] >=2.0"),
+            "requests >=2.0"
+        );
+        assert_eq!(
+            format_requirement("httpx[http2]>=0.27; extra == 'foo'"),
+            "httpx >=0.27 ;MARKER; extra == 'foo'"
         );
     }
 
