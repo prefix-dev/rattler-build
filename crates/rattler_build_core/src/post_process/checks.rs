@@ -630,6 +630,11 @@ pub fn perform_linking_checks(
 
     tracing::trace!("Package files: {package_files:#?}");
 
+    let canonical_new_files: HashSet<PathBuf> = new_files
+        .iter()
+        .filter_map(|file| dunce::canonicalize(file).ok())
+        .collect();
+
     let mut linked_packages = Vec::new();
     for package in package_files.iter() {
         let mut link_info = PackageLinkInfo {
@@ -697,8 +702,14 @@ pub fn perform_linking_checks(
                 continue;
             }
 
-            // Check if the package itself has the shared library.
-            if new_files.iter().any(|file| file.ends_with(lib)) {
+            // Check if the package itself has the shared library. `new_files`
+            // holds only regular files, while `lib` is usually the SONAME
+            // symlink (e.g. `lib/libfoo.so.1` -> `libfoo.so.1.2.3`), so also
+            // accept a symlink in the package whose target is one of them.
+            if new_files.iter().any(|file| file.ends_with(lib))
+                || dunce::canonicalize(tmp_prefix.join(lib))
+                    .is_ok_and(|target| canonical_new_files.contains(&target))
+            {
                 link_info.linked_packages.push(LinkedPackage {
                     name: lib.to_path_buf(),
                     link_origin: LinkOrigin::PackageItself,

@@ -143,6 +143,46 @@ fn split_glob_base(path: &Path) -> (PathBuf, String) {
     (base, rest.join("/"))
 }
 
+/// Copies the license file(s) at an absolute `path` into `licenses_folder`.
+/// `path` may contain glob characters after its first directories, such as
+/// `/src/LICENSES/LICENSE*`. Returns whether anything was copied.
+fn copy_license_path(
+    path: &Path,
+    licenses_folder: &Path,
+    copied_files: &mut HashSet<PathBuf>,
+) -> Result<bool, PackagingError> {
+    // Split the path into a non-glob base directory and a glob remainder so we
+    // can reuse the directory-copy + glob machinery.
+    let (base_dir, pattern) = split_glob_base(path);
+
+    if pattern.is_empty() {
+        // A concrete path: copy the file directly.
+        if !path.is_file() {
+            return Ok(false);
+        }
+        let file_name = path.file_name().ok_or_else(|| {
+            PackagingError::IoError(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Invalid license file path: {}", path.display()),
+            ))
+        })?;
+        let dest_path = licenses_folder.join(file_name);
+        fs::copy(path, &dest_path)?;
+        copied_files.insert(dest_path);
+        return Ok(true);
+    }
+
+    // A glob pattern rooted at the base directory.
+    let glob_vec = GlobVec::from_vec(vec![&pattern], None);
+    let copy_result = copy_dir::CopyDir::new(&base_dir, licenses_folder)
+        .with_globvec(&glob_vec)
+        .use_gitignore(false)
+        .run()?;
+    let copied = copy_result.copied_paths();
+    copied_files.extend(copied.iter().map(PathBuf::from));
+    Ok(!copied.is_empty())
+}
+
 /// This function copies the license files to the info/licenses folder.
 /// License files are selected from the recipe directory and the source (work) folder.
 /// If the same file is found in both locations, the file from the recipe directory is used.
@@ -196,22 +236,7 @@ fn copy_license_files(
             )));
         }
 
-        if abs_path.exists() {
-            // Get the file name to use as destination
-            let file_name = abs_path.file_name().ok_or_else(|| {
-                PackagingError::IoError(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!(
-                        "Invalid absolute path for license file: {}",
-                        abs_path.display()
-                    ),
-                ))
-            })?;
-
-            let dest_path = licenses_folder.join(file_name);
-            fs::copy(abs_path, &dest_path)?;
-            copied_files.insert(dest_path);
-        } else {
+        if !copy_license_path(abs_path, &licenses_folder, &mut copied_files)? {
             missing_globs.push(glob_with_source.source().to_string());
         }
     }
@@ -325,38 +350,8 @@ fn copy_license_files(
                 ));
             }
 
-            // Split the resolved path into a non-glob base directory and a glob
-            // remainder so we can reuse the directory-copy + glob machinery.
-            let (base_dir, pattern) = split_glob_base(&resolved);
-
-            if pattern.is_empty() {
-                // A concrete path: copy the file directly.
-                if resolved.is_file() {
-                    let file_name = resolved.file_name().ok_or_else(|| {
-                        PackagingError::IoError(std::io::Error::new(
-                            std::io::ErrorKind::InvalidInput,
-                            format!("Invalid license file path: {}", resolved.display()),
-                        ))
-                    })?;
-                    let dest_path = licenses_folder.join(file_name);
-                    fs::copy(&resolved, &dest_path)?;
-                    copied_files.insert(dest_path);
-                } else {
-                    missing_globs.push(late_bound.source().to_string());
-                }
-            } else {
-                // A glob pattern rooted at the resolved base directory.
-                let glob_vec = GlobVec::from_vec(vec![&pattern], None);
-                let copy_result = copy_dir::CopyDir::new(&base_dir, &licenses_folder)
-                    .with_globvec(&glob_vec)
-                    .use_gitignore(false)
-                    .run()?;
-                let copied = copy_result.copied_paths();
-                if copied.is_empty() {
-                    missing_globs.push(late_bound.source().to_string());
-                } else {
-                    copied_files.extend(copied.iter().map(PathBuf::from));
-                }
+            if !copy_license_path(&resolved, &licenses_folder, &mut copied_files)? {
+                missing_globs.push(late_bound.source().to_string());
             }
         }
     }
@@ -1366,5 +1361,51 @@ mod packaging_tests {
         let message = err.to_string();
         assert!(message.contains("COPYING.txt"), "{message}");
         assert!(!message.contains("LICENSE"), "{message}");
+    }
+
+    #[test]
+    fn test_absolute_license_globs_are_expanded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("LICENSES")).unwrap();
+        fs::write(src.join("LICENSE.txt"), "BSD").unwrap();
+        fs::write(src.join("LICENSES/LICENSE_a.txt"), "MIT").unwrap();
+        fs::write(src.join("LICENSES/LICENSE_b.txt"), "Zlib").unwrap();
+        fs::write(src.join("LICENSES/README.txt"), "not matched").unwrap();
+
+        let recipe = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test-data/rendered_recipes/rich_recipe.yaml");
+        let mut output: Output =
+            serde_yaml::from_str(&fs::read_to_string(recipe).unwrap()).unwrap();
+        output.build_configuration.directories.work_dir = tmp.path().join("work");
+        output.build_configuration.directories.recipe_dir = tmp.path().join("recipe");
+
+        // Absolute paths as written by pixi-build-python for a pyproject.toml
+        // `license-files = ["LICENSE.txt", "LICENSES/LICENSE*"]`.
+        output.recipe.about.license_file = Some(
+            LateBoundGlobVec::from_sources(
+                vec![
+                    src.join("LICENSE.txt").display().to_string(),
+                    src.join("LICENSES/LICENSE*").display().to_string(),
+                ],
+                vec![],
+            )
+            .unwrap(),
+        );
+        let out_dir = tmp.path().join("out");
+        let copied = copy_license_files(&output, &out_dir, true)
+            .unwrap()
+            .unwrap();
+        let mut names: Vec<_> = copied
+            .iter()
+            .map(|p| {
+                p.strip_prefix(out_dir.join("info/licenses"))
+                    .unwrap()
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, ["LICENSE.txt", "LICENSE_a.txt", "LICENSE_b.txt"]);
     }
 }

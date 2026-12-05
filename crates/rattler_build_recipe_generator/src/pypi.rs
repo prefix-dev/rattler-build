@@ -1,4 +1,3 @@
-use async_once_cell::OnceCell;
 #[cfg(feature = "cli")]
 use clap::Parser;
 use miette::{IntoDiagnostic, WrapErr};
@@ -13,10 +12,14 @@ use zip::ZipArchive;
 use super::write_recipe;
 use crate::serialize::{self, PythonTest, PythonTestInner, Test, UrlSourceElement};
 
+/// The parselmouth PyPI to conda-forge name mapping, one JSON file per
+/// normalized PyPI name.
+const PYPI_TO_CONDA_URL: &str = "https://conda-mapping.prefix.dev/pypi-to-conda-v1/conda-forge";
+
+/// A parselmouth mapping file: the conda package name for each PyPI version.
 #[derive(Deserialize)]
-struct CondaPyPiNameMapping {
-    conda_name: String,
-    pypi_name: String,
+struct PyPiToConda {
+    conda_versions: indexmap::IndexMap<String, String>,
 }
 
 /// Options for generating a Python (PyPI) recipe.
@@ -98,9 +101,11 @@ async fn extract_wheel_info(url: &str, client: &reqwest::Client) -> miette::Resu
         .await
         .into_diagnostic()?;
 
-    // Read wheel as zip
-    let reader = Cursor::new(wheel_data);
-    let mut archive = ZipArchive::new(reader).into_diagnostic()?;
+    read_wheel_info(&wheel_data)
+}
+
+fn read_wheel_info(wheel_data: &[u8]) -> miette::Result<WheelInfo> {
+    let mut archive = ZipArchive::new(Cursor::new(wheel_data)).into_diagnostic()?;
 
     let mut info = WheelInfo::default();
 
@@ -149,7 +154,7 @@ async fn extract_wheel_info(url: &str, client: &reqwest::Client) -> miette::Resu
             .lines()
             .skip_while(|l| !l.contains("[console_scripts]"))
             .skip(1) // Skip the [console_scripts] line
-            .take_while(|l| !l.trim().is_empty() && !l.starts_with('['))
+            .take_while(|l| !l.starts_with('['))
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .map(|s| {
@@ -216,32 +221,16 @@ async fn extract_build_requirements(
     })
 }
 
-/// Fetch and cache the conda-forge mapping from conda package names to PyPI names.
-pub async fn conda_pypi_name_mapping() -> miette::Result<&'static HashMap<String, String>> {
-    static MAPPING: OnceCell<HashMap<String, String>> = OnceCell::new();
-    MAPPING.get_or_try_init(async {
-        let response = reqwest::get("https://raw.githubusercontent.com/conda-forge/conda-forge-bot-data/main/mappings/pypi/name_mapping.json").await
-            .into_diagnostic()
-            .context("failed to download pypi name mapping")?;
-        let mapping: Vec<CondaPyPiNameMapping> = response
-            .json()
-            .await
-            .into_diagnostic()
-            .context("failed to parse pypi name mapping")?;
-        Ok(mapping.into_iter().map(|m| (m.conda_name, m.pypi_name)).collect())
-    }).await
+fn split_requirement(req: &str) -> (&str, &str) {
+    let req = req.trim();
+    let end = req
+        .find(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_')
+        .unwrap_or(req.len());
+    req.split_at(end)
 }
 
 fn format_requirement(req: &str) -> String {
-    // Split package name from version specifiers
-    let req = req.trim();
-    let (name, version) = if let Some(pos) =
-        req.find(|c: char| !c.is_alphanumeric() && c != '.' && c != '-' && c != '_')
-    {
-        (&req[..pos], &req[pos..])
-    } else {
-        (req, "")
-    };
+    let (name, version) = split_requirement(req);
 
     // Handle markers separately
     if let Some((version, marker)) = version.split_once(';') {
@@ -377,27 +366,30 @@ async fn fetch_pypi_metadata(
         }
         .await;
 
+        let result = result.and_then(|(info, urls)| {
+            let release = urls
+                .iter()
+                .find(|r| r.filename.ends_with(".tar.gz"))
+                .ok_or_else(|| miette::miette!("No source distribution found"))?
+                .clone();
+
+            let wheel_url = urls
+                .iter()
+                .find(|r| r.filename.ends_with(".whl"))
+                .map(|r| r.url.clone());
+
+            Ok(PyPiMetadata {
+                info,
+                urls,
+                release,
+                wheel_url,
+            })
+        });
+
         match result {
-            Ok((info, urls)) => {
+            Ok(metadata) => {
                 tracing::info!("Successfully fetched metadata from {}", base_url);
-
-                let release = urls
-                    .iter()
-                    .find(|r| r.filename.ends_with(".tar.gz"))
-                    .ok_or_else(|| miette::miette!("No source distribution found in {}", base_url))?
-                    .clone();
-
-                let wheel_url = urls
-                    .iter()
-                    .find(|r| r.filename.ends_with(".whl"))
-                    .map(|r| r.url.clone());
-
-                return Ok(PyPiMetadata {
-                    info,
-                    urls,
-                    release,
-                    wheel_url,
-                });
+                return Ok(metadata);
             }
             Err(err) => {
                 tracing::warn!("Failed to fetch from {}: {}", base_url, err);
@@ -414,20 +406,48 @@ async fn fetch_pypi_metadata(
     Err(miette::miette!(error_message))
 }
 
-async fn map_requirement(
-    req: &str,
-    mapping: &HashMap<String, String>,
-    use_mapping: bool,
-) -> String {
-    if !use_mapping {
-        return req.to_string();
-    }
-    // Get base package name without markers/version
-    if let Some(base_name) = req.split([' ', ';']).next()
-        && let Some(mapped_name) = mapping.get(base_name)
+/// Look up the conda-forge name of a PyPI package in the parselmouth mapping
+/// at `mapping_url`. Returns `None` when the package is not mapped or the
+/// lookup fails.
+async fn conda_name(
+    client: &reqwest::Client,
+    mapping_url: &str,
+    pypi_name: &str,
+) -> Option<String> {
+    // Normalize the name as in PEP 503, which the mapping files are named by.
+    let normalized = pypi_name
+        .to_lowercase()
+        .split(['-', '_', '.'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let url = format!("{mapping_url}/{normalized}.json");
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let mapping: PyPiToConda = response
+        .json()
+        .await
+        .inspect_err(|e| tracing::warn!("failed to parse conda name mapping {url}: {e}"))
+        .ok()?;
+    // The latest PyPI version comes last.
+    mapping.conda_versions.into_values().next_back()
+}
+
+/// Replace the PyPI name in `req` with its conda-forge name, keeping the
+/// version constraint and markers. `mapping_url` is `None` when mapping is
+/// disabled.
+async fn map_requirement(req: &str, client: &reqwest::Client, mapping_url: Option<&str>) -> String {
+    let (name, suffix) = split_requirement(req);
+    if let Some(mapping_url) = mapping_url
+        && !name.is_empty()
+        && let Some(conda_name) = conda_name(client, mapping_url, name).await
     {
-        // Replace the package name but keep version and markers
-        return req.replacen(base_name, mapped_name, 1).to_string();
+        return format!("{conda_name}{suffix}");
     }
     req.to_string()
 }
@@ -775,6 +795,23 @@ fn extract_license(info: &PyPiInfo) -> Option<ExtractedLicense> {
     None
 }
 
+async fn select_source_url<'a>(
+    client: &reqwest::Client,
+    short_url: &'a str,
+    published_url: &'a str,
+) -> &'a str {
+    if client
+        .head(short_url)
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+    {
+        short_url
+    } else {
+        published_url
+    }
+}
+
 /// Create a `serialize::Recipe` from the provided options and PyPI metadata.
 pub async fn create_recipe(
     opts: &PyPIOpts,
@@ -813,12 +850,9 @@ pub async fn create_recipe(
             metadata.info.version
         );
 
-        // Check if the simple URL exists
-        if client.head(&simple_url).send().await.is_ok() {
-            simple_url
-        } else {
-            metadata.release.url.clone()
-        }
+        select_source_url(client, &simple_url, &metadata.release.url)
+            .await
+            .to_owned()
     } else {
         metadata.release.url.clone()
     };
@@ -879,17 +913,13 @@ pub async fn create_recipe(
         recipe.requirements.host.push("python".into());
     }
 
-    let mapping = if opts.use_mapping {
-        conda_pypi_name_mapping().await?
-    } else {
-        &HashMap::new()
-    };
+    let mapping_url = opts.use_mapping.then_some(PYPI_TO_CONDA_URL);
 
     // Check for build requirements — best-effort, fall back to just pip.
     match extract_build_requirements(&metadata.release.url, client).await {
         Ok(build_reqs) => {
             for req in build_reqs {
-                let mapped_req = map_requirement(&req, mapping, opts.use_mapping).await;
+                let mapped_req = map_requirement(&req, client, mapping_url).await;
                 recipe
                     .requirements
                     .host
@@ -909,7 +939,7 @@ pub async fn create_recipe(
     // Process runtime dependencies
     if let Some(deps) = &metadata.info.requires_dist {
         for req in deps {
-            let mapped_req = map_requirement(req, mapping, opts.use_mapping).await;
+            let mapped_req = map_requirement(req, client, mapping_url).await;
             let formatted_req = format_requirement(&mapped_req);
             recipe
                 .requirements
@@ -984,10 +1014,11 @@ pub async fn generate_pypi_recipe(opts: &PyPIOpts) -> miette::Result<()> {
 
     if opts.tree {
         for dep in metadata.info.requires_dist.unwrap_or_default() {
-            let dep = dep.split_whitespace().next().unwrap();
-            if !PathBuf::from(dep).exists() {
+            let (dep, _) = split_requirement(&dep);
+            if !dep.is_empty() && !PathBuf::from(dep).exists() {
                 let opts = PyPIOpts {
                     package: dep.to_string(),
+                    version: None,
                     ..opts.clone()
                 };
                 generate_pypi_recipe(&opts).await?;
@@ -1003,6 +1034,118 @@ mod tests {
     use super::*;
     use insta::assert_yaml_snapshot;
 
+    /// Serves HTTP on localhost, answering each request path with the status
+    /// line and body that `respond` returns. Returns the server's base URL and
+    /// the paths requested so far.
+    async fn serve_http(
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let requested = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requested.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut stream = BufReader::new(stream);
+                let mut request_line = String::new();
+                stream.read_line(&mut request_line).await.unwrap();
+                // Skip the headers, up to the empty line.
+                let mut header = String::new();
+                while stream.read_line(&mut header).await.unwrap() > 2 {
+                    header.clear();
+                }
+
+                let path = request_line.split_whitespace().nth(1).unwrap().to_string();
+                let (status, body) = respond(&path);
+                log.lock().unwrap().push(path);
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        (base_url, requested)
+    }
+
+    #[tokio::test]
+    async fn test_map_pypi_requirement_to_conda_name() {
+        let (base_url, requested) = serve_http(|path| match path {
+            // Older versions were packaged under another name; the latest wins.
+            "/conda-forge/torch.json" => (
+                "200 OK",
+                r#"{"conda_versions": {"1.0.0": "pytorch-cpu", "2.5.0": "pytorch"}}"#.into(),
+            ),
+            "/conda-forge/pdfminer-six.json" => (
+                "200 OK",
+                r#"{"conda_versions": {"20240706": "pdfminer.six"}}"#.into(),
+            ),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let mapping_url = format!("{base_url}/conda-forge");
+        let map = |req: &'static str| {
+            let (client, mapping_url) = (client.clone(), mapping_url.clone());
+            async move { map_requirement(req, &client, Some(&mapping_url)).await }
+        };
+
+        assert_eq!(format_requirement(&map("torch>=2").await), "pytorch >=2");
+        assert_eq!(
+            map("torch>=2; python_version >= '3.10'").await,
+            "pytorch>=2; python_version >= '3.10'"
+        );
+        // The lookup uses the normalized PyPI name.
+        assert_eq!(map("PDFMiner.six>=2024").await, "pdfminer.six>=2024");
+        // Unmapped packages keep their PyPI name.
+        assert_eq!(map("numpy>=2").await, "numpy>=2");
+        assert_eq!(
+            *requested.lock().unwrap(),
+            [
+                "/conda-forge/torch.json",
+                "/conda-forge/torch.json",
+                "/conda-forge/pdfminer-six.json",
+                "/conda-forge/numpy.json"
+            ]
+        );
+        // Disabled mapping makes no request.
+        assert_eq!(map_requirement("torch>=2", &client, None).await, "torch>=2");
+        assert_eq!(requested.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn test_wheel_console_scripts_with_blank_lines() {
+        use std::io::Write as _;
+        use zip::{ZipWriter, write::SimpleFileOptions};
+
+        let mut wheel = ZipWriter::new(Cursor::new(Vec::new()));
+        wheel
+            .start_file(
+                "example-1.0.dist-info/entry_points.txt",
+                SimpleFileOptions::default(),
+            )
+            .unwrap();
+        wheel
+            .write_all(
+                b"[console_scripts]\nalpha=example:alpha\n\nbeta = example:beta\n\n[gui_scripts]\ngamma = example:gamma\n",
+            )
+            .unwrap();
+        let wheel = wheel.finish().unwrap().into_inner();
+
+        let info = read_wheel_info(&wheel).unwrap();
+        assert_eq!(
+            info.entry_points,
+            ["alpha = example:alpha", "beta = example:beta"]
+        );
+    }
+
     #[test]
     fn test_format_requirement_no_trailing_space() {
         assert_eq!(format_requirement("docopt"), "docopt");
@@ -1014,6 +1157,95 @@ mod tests {
         assert_eq!(
             format_requirement("numpy>=2.0.0; extra == 'foo'"),
             "numpy >=2.0.0 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_uses_dependency_name() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, requires_dist) = match path {
+                "/pypi/tree-test-parent/json" => ("tree-test-parent", vec!["idna>=3"]),
+                "/pypi/idna/json" => ("idna", vec![]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": name, "version": "3.0", "requires_dist": requires_dist},
+                "releases": {"3.0": [{
+                    "filename": format!("{name}-3.0.tar.gz"),
+                    "url": "/sdist.tar.gz",
+                    "digests": {}
+                }]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-test-parent".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+        generate_pypi_recipe(&opts).await.unwrap();
+
+        assert!(
+            requested
+                .lock()
+                .unwrap()
+                .contains(&"/pypi/idna/json".to_string())
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_only_pins_root_version() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, version, requires_dist) = match path {
+                "/pypi/tree-test-root/3.0/json" => {
+                    ("tree-test-root", "3.0", vec!["tree-test-dependency"])
+                }
+                "/pypi/tree-test-dependency/json" => ("tree-test-dependency", "2.10", vec![]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let urls = serde_json::json!([{
+                "filename": format!("{name}-{version}.tar.gz"),
+                "url": "/sdist.tar.gz",
+                "digests": {}
+            }]);
+            let body = serde_json::json!({
+                "info": {"name": name, "version": version, "requires_dist": requires_dist},
+                "urls": urls,
+                "releases": {version: urls}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-test-root".into(),
+            version: Some("3.0".into()),
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+        generate_pypi_recipe(&opts).await.unwrap();
+
+        let requests = requested.lock().unwrap();
+        let metadata_paths: Vec<_> = requests
+            .iter()
+            .map(String::as_str)
+            .filter(|path| path.ends_with("/json"))
+            .collect();
+        assert_eq!(
+            metadata_paths,
+            [
+                "/pypi/tree-test-root/3.0/json",
+                "/pypi/tree-test-dependency/json"
+            ]
         );
     }
 
@@ -1041,6 +1273,43 @@ mod tests {
         assert_eq!(
             releases[1].url,
             "https://files.example.org/msgpack-1.2.4-py3-none-any.whl"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_pypi_index_fallback_when_source_distribution_is_missing() {
+        let (base_url, requested) = serve_http(|path| {
+            let filename = match path {
+                "/first/example/json" => "example-1.0-py3-none-any.whl",
+                "/second/example/json" => "example-1.0.tar.gz",
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": "example", "version": "1.0"},
+                "releases": {"1.0": [{"filename": filename, "url": filename, "digests": {}}]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "example".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: false,
+            pypi_index_urls: vec![format!("{base_url}/first"), format!("{base_url}/second")],
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let metadata = fetch_pypi_metadata(&opts, &client).await.unwrap();
+
+        assert_eq!(
+            metadata.release.url,
+            format!("{base_url}/second/example/example-1.0.tar.gz")
+        );
+        assert_eq!(
+            *requested.lock().unwrap(),
+            ["/first/example/json", "/second/example/json"]
         );
     }
 
@@ -1304,5 +1573,27 @@ mod tests {
             })
             .expect("expected a Python test");
         assert_eq!(python_test.python.imports, vec!["file_read_backwards"]);
+    }
+
+    #[tokio::test]
+    async fn test_source_url_requires_successful_head() {
+        let (base_url, _) = serve_http(|path| match path {
+            "/present-1.0.tar.gz" => ("200 OK", String::new()),
+            _ => ("404 Not Found", String::new()),
+        })
+        .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let published_url = "https://files.pythonhosted.org/packages/example-1.0.tar.gz";
+
+        let missing_url = format!("{base_url}/missing-1.0.tar.gz");
+        assert_eq!(
+            select_source_url(&client, &missing_url, published_url).await,
+            published_url
+        );
+        let present_url = format!("{base_url}/present-1.0.tar.gz");
+        assert_eq!(
+            select_source_url(&client, &present_url, published_url).await,
+            present_url
+        );
     }
 }

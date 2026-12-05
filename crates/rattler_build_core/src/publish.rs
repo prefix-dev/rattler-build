@@ -479,6 +479,7 @@ async fn upload_to_s3(
     publish_config: &PublishConfig,
 ) -> miette::Result<()> {
     use rattler_index::{IndexS3Config, ensure_channel_initialized_s3, index_s3};
+    use rattler_upload::upload::opt::{ForceOverwrite, S3Data, SkipExisting};
     use rattler_upload::upload::upload_package_to_s3;
     use std::collections::HashSet;
 
@@ -507,10 +508,14 @@ async fn upload_to_s3(
 
     // Upload packages to S3
     upload_package_to_s3(
-        url.clone(),
         resolved_credentials.clone(),
         package_paths,
-        publish_config.force,
+        S3Data::new(
+            url.clone(),
+            None,
+            ForceOverwrite(publish_config.force),
+            SkipExisting(false),
+        ),
     )
     .await
     .map_err(|e| miette::miette!("Failed to upload packages to S3: {}", e))?;

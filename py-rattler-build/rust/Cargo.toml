@@ -36,13 +36,13 @@ rattler_build_recipe = { path = "../../crates/rattler_build_recipe" }
 rattler_build_script = { path = "../../crates/rattler_build_script" }
 rattler_build_types = { path = "../../crates/rattler_build_types" }
 rattler_build_variant_config = { path = "../../crates/rattler_build_variant_config" }
-rattler_conda_types = "0.58.4"
-rattler_config = "0.12.3"
+rattler_conda_types = "0.59.0"
+rattler_config = "0.13.0"
 rattler_networking = { version = "0.34.9" }
 rattler_package_streaming = { version = "0.28.6", default-features = false }
 rattler_redaction = { version = "0.2.7", default-features = false }
 rattler_solve = "13.0.1"
-rattler_upload = "0.15.6"
+rattler_upload = "0.17.0"
 rattler_virtual_packages = "8.1.8"
 serde_json = "1.0.154"
 serde_yaml = "0.9"

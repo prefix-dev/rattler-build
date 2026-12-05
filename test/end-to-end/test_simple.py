@@ -3586,6 +3586,23 @@ def test_linking_symlinked_soname(
 
 
 @pytest.mark.skipif(platform.system() != "Linux", reason="Linux-only test")
+def test_linking_own_soname_symlink(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
+    """`libb.so` links `liba.so.3`, a SONAME symlink in the same package that
+    points to `liba.so.3.0.0`. The link must count as the package itself rather
+    than as overlinking.
+    """
+    args = rattler_build.build_args(
+        recipes / "linking-own-soname-symlink",
+        tmp_path,
+        extra_args=["--target-platform", "linux-64"],
+    )
+    output = rattler_build(*args, stderr=STDOUT)
+    assert "lib/liba.so.3 (package)" in output
+
+
+@pytest.mark.skipif(platform.system() != "Linux", reason="Linux-only test")
 def test_allow_missing_dso(rattler_build: RattlerBuild, recipes: Path, tmp_path: Path):
     args = rattler_build.build_args(
         recipes / "allow_missing_dso",
