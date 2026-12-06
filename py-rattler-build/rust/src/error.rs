@@ -77,7 +77,14 @@ impl From<RattlerBuildError> for PyErr {
 
 impl From<miette::Report> for RattlerBuildError {
     fn from(error: miette::Report) -> Self {
-        RattlerBuildError::Other(error.to_string())
+        // A report's `Display` shows only the outermost context, such as
+        // `Test failed`, so join it with its causes.
+        let message = error
+            .chain()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
+        RattlerBuildError::Other(message)
     }
 }
 
