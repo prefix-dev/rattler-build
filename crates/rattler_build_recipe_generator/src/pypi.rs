@@ -229,12 +229,22 @@ fn split_requirement(req: &str) -> (&str, &str) {
     req.split_at(end)
 }
 
+/// Old-style `Requires-Dist` metadata wraps the specifier in parentheses
+/// (`pytz (>=2013.6)`); conda match specs don't accept them.
+fn strip_version_parens(version: &str) -> &str {
+    let version = version.trim();
+    version
+        .strip_prefix('(')
+        .and_then(|v| v.strip_suffix(')'))
+        .map_or(version, str::trim)
+}
+
 fn format_requirement(req: &str) -> String {
     let (name, version) = split_requirement(req);
 
     // Handle markers separately
     if let Some((version, marker)) = version.split_once(';') {
-        let version = version.trim();
+        let version = strip_version_parens(version);
         if version.is_empty() {
             format!("{} ;MARKER; {}", name.to_lowercase(), marker.trim())
         } else {
@@ -246,7 +256,7 @@ fn format_requirement(req: &str) -> String {
             )
         }
     } else {
-        let version = version.trim();
+        let version = strip_version_parens(version);
         if version.is_empty() {
             name.to_lowercase()
         } else {
@@ -1157,6 +1167,19 @@ mod tests {
         assert_eq!(
             format_requirement("numpy>=2.0.0; extra == 'foo'"),
             "numpy >=2.0.0 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[test]
+    fn test_format_requirement_legacy_parenthesised_version() {
+        assert_eq!(format_requirement("pytz (>=2013.6)"), "pytz >=2013.6");
+        assert_eq!(
+            format_requirement("Django (>=1.8,<2.0)"),
+            "django >=1.8,<2.0"
+        );
+        assert_eq!(
+            format_requirement("pytz (>=2013.6) ; extra == 'tz'"),
+            "pytz >=2013.6 ;MARKER; extra == 'tz'"
         );
     }
 
