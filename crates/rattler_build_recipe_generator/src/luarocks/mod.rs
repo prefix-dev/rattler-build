@@ -156,36 +156,7 @@ async fn resolve_rockspec_url_from_module(
         .await
         .into_diagnostic()?;
 
-    // Extract version information
-    let version_pattern =
-        regex::Regex::new(r#"<a href="/modules/[^/]+/[^/]+/([^"]+)">([^<]+)</a>"#).unwrap();
-
-    let target_version = if let Some(v) = version {
-        v.to_string()
-    } else {
-        // Find the latest non-dev version
-        let versions: Vec<String> = version_pattern
-            .captures_iter(&module_response)
-            .filter_map(|cap| {
-                let version_str = cap[1].to_string();
-                if !version_str.contains("dev") && !version_str.contains("scm") {
-                    Some(version_str)
-                } else {
-                    None
-                }
-            })
-            .collect();
-
-        if versions.is_empty() {
-            return Err(miette::miette!(
-                "No stable versions found for module '{}'",
-                module
-            ));
-        }
-
-        // Take the first version (should be latest)
-        versions.into_iter().next().unwrap()
-    };
+    let target_version = select_version(&module_response, module, version)?;
 
     // Construct rockspec URL
     let rockspec_url = format!(
@@ -194,6 +165,50 @@ async fn resolve_rockspec_url_from_module(
     );
 
     Ok(rockspec_url)
+}
+
+/// Pick the rockspec version (`<version>-<revision>`) to use from a LuaRocks module page.
+///
+/// LuaRocks lists versions from newest to oldest. A requested version without a rockspec
+/// revision (e.g. `3.1.3`) resolves to the newest matching revision (e.g. `3.1.3-0`).
+fn select_version(
+    module_html: &str,
+    module: &str,
+    requested: Option<&str>,
+) -> miette::Result<String> {
+    let version_pattern =
+        regex::Regex::new(r#"<a href="/modules/[^/]+/[^/]+/([^"]+)">([^<]+)</a>"#).unwrap();
+    let versions: Vec<&str> = version_pattern
+        .captures_iter(module_html)
+        .map(|cap| cap.get(1).unwrap().as_str())
+        .collect();
+
+    if let Some(v) = requested {
+        // Already a full `<version>-<revision>`
+        if v.contains('-') {
+            return Ok(v.to_string());
+        }
+        let with_revision = format!("{v}-");
+        return versions
+            .iter()
+            .find(|candidate| candidate.starts_with(&with_revision))
+            .map(|candidate| candidate.to_string())
+            .ok_or_else(|| {
+                miette::miette!(
+                    "Version '{}' not found for module '{}' (available: {})",
+                    v,
+                    module,
+                    versions.join(", ")
+                )
+            });
+    }
+
+    // Find the latest non-dev version (the first one listed)
+    versions
+        .into_iter()
+        .find(|v| !v.contains("dev") && !v.contains("scm"))
+        .map(str::to_string)
+        .ok_or_else(|| miette::miette!("No stable versions found for module '{}'", module))
 }
 
 /// Generate a LuaRocks recipe and return the YAML as a string.
@@ -243,6 +258,9 @@ async fn fetch_rockspec(url: &str) -> miette::Result<String> {
     let response = reqwest::get(url)
         .await
         .into_diagnostic()?
+        .error_for_status()
+        .into_diagnostic()
+        .wrap_err_with(|| format!("failed to fetch rockspec from {url}"))?
         .text()
         .await
         .into_diagnostic()?;
@@ -525,6 +543,24 @@ fn map_license(license: Option<&str>) -> Option<String> {
 mod tests {
     use super::*;
     use crate::serialize::Script;
+
+    const INSPECT_MODULE_PAGE: &str = r#"
+<a href="/modules/kikito/inspect/3.1.3-0">3.1.3-0</a>
+<a href="/modules/kikito/inspect/3.1.2-0">3.1.2-0</a>
+<a href="/modules/kikito/inspect/3.1.0-1">3.1.0-1</a>
+<a href="/modules/kikito/inspect/3.0-4">3.0-4</a>
+<a href="/modules/kikito/inspect/3.0-3">3.0-3</a>
+"#;
+
+    #[test]
+    fn test_select_version_resolves_rockspec_revision() {
+        let select = |v| select_version(INSPECT_MODULE_PAGE, "inspect", v);
+        assert_eq!(select(Some("3.1.3")).unwrap(), "3.1.3-0");
+        assert_eq!(select(Some("3.0")).unwrap(), "3.0-4");
+        assert_eq!(select(Some("3.1.0-1")).unwrap(), "3.1.0-1");
+        assert_eq!(select(None).unwrap(), "3.1.3-0");
+        assert!(select(Some("9.9")).is_err());
+    }
 
     #[test]
     fn test_normalize_lua_name() {
