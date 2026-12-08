@@ -308,7 +308,7 @@ impl Script {
                     }
                 } else {
                     Err(std::io::Error::new(
-                        std::io::ErrorKind::NotFound,
+                        std::io::ErrorKind::InvalidInput,
                         format!("could not resolve recipe file {:?}", path.display()),
                     ))
                 }
@@ -345,10 +345,10 @@ impl Script {
         if let Some(renderer) = jinja_renderer {
             let render = |script: &str| -> Result<String, std::io::Error> {
                 renderer(script).map_err(|e| {
-                    std::io::Error::other(format!(
-                        "Failed to render jinja template in build script content: {}",
-                        e
-                    ))
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("Failed to render jinja template in build script content: {e}"),
+                    )
                 })
             };
             match script_content? {
@@ -1120,6 +1120,39 @@ mod tests {
             }
             other => panic!("expected Commands variant, got {other:?}"),
         }
+    }
+
+    /// Recipe mistakes found while resolving the script (issue #2512) are
+    /// `InvalidInput`, so the build reports them instead of "Script failed to execute".
+    #[test]
+    fn test_resolve_content_recipe_errors_are_invalid_input() {
+        use crate::script::{Script, ScriptContent};
+        let tmp = tempfile::tempdir().unwrap();
+
+        let inline = Script {
+            content: ScriptContent::Command("echo ${{ 1 | eval }}".to_string()),
+            ..Script::default()
+        };
+        let renderer = |_: &str| -> Result<String, String> { Err("unknown filter".to_string()) };
+        let err = inline
+            .resolve_content(tmp.path(), Some(renderer), &["sh"])
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("unknown filter"), "{err}");
+
+        let missing = Script {
+            content: ScriptContent::Path("does_not_exist.sh".into()),
+            ..Script::default()
+        };
+        let err = missing
+            .resolve_content(
+                tmp.path(),
+                None::<fn(&str) -> Result<String, String>>,
+                &["sh"],
+            )
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("does_not_exist.sh"), "{err}");
     }
 
     /// Unified path: a command list with no interpreter, on a Windows runtime,

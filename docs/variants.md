@@ -119,9 +119,9 @@ For example, in our `python` example, we would get a variant configuration file 
 }
 ```
 
-This JSON string is then hashed with the MD5 hash algorithm, and produces the hash.
+This JSON string is then hashed with the SHA1 hash algorithm, and usually trimmed to the first seven characters ([CEP34](https://conda.org/learn/ceps/cep-0034/)).
 For certain packages (such as Python packages) special rules exists, and the `py<Major.Minor>` version is prepended to the hash, so that the final hash
-would look something like `py38h123123`.
+would look something like `py38h1234567`.
 
 ### Including and ignoring variant keys
 

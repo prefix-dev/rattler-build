@@ -1,0 +1,39 @@
+# Regression test for https://github.com/prefix-dev/rattler-build/issues/2791
+# pin_compatible must resolve against a dependency that only appears in the
+# host requirements of the inherited staging cache. With two staging caches,
+# each output must use the cache it inherits from.
+
+schema_version: 1
+
+recipe:
+  name: staging-pin-compatible
+  version: "1.0.0"
+
+outputs:
+  - staging:
+      name: zlib-stage
+    requirements:
+      host:
+        - zlib
+
+  - staging:
+      name: bzip2-stage
+    requirements:
+      host:
+        - bzip2
+
+  - package:
+      name: staging-pin-compatible-zlib
+      version: "1.0.0"
+    inherit: zlib-stage
+    requirements:
+      run:
+        - ${{ pin_compatible('zlib', exact=True) }}
+
+  - package:
+      name: staging-pin-compatible-bzip2
+      version: "1.0.0"
+    inherit: bzip2-stage
+    requirements:
+      run:
+        - ${{ pin_compatible('bzip2', exact=True) }}

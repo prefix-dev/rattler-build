@@ -1,6 +1,6 @@
 [package]
 name = "rattler_build_source_cache"
-version = "0.1.24"
+version = "0.1.25"
 authors.workspace = true
 edition.workspace = true
 description = "Source cache management for rattler-build"
@@ -20,10 +20,10 @@ sigstore = [
   "dep:sigstore-types",
   "dep:sigstore-verify",
   "sigstore-trust-root/tuf",
-  "sigstore-verify/tuf",
   # sigstore-crypto has no built-in crypto backend without this; verification
   # would panic at runtime with "no sigstore-crypto CryptoProvider installed".
   "sigstore-verify/aws-lc-rs",
+  "sigstore-verify/tuf",
 ]
 
 [dependencies]
