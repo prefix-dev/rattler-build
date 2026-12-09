@@ -386,8 +386,9 @@ fn jinja_pin_function(
         args: PinArgs::default(),
     };
 
-    if let Ok(exact) = kwargs.get::<bool>("exact") {
-        pin.args.exact = exact;
+    // `exact=False` is the default and keeps the bounds
+    if let Ok(true) = kwargs.get::<bool>("exact") {
+        pin.args.exact = true;
         // No more arguments should be accepted if `exact` is set
         kwargs.assert_all_used()?;
         pin.args.lower_bound = None;
@@ -1905,6 +1906,15 @@ mod tests {
         assert_eq!(
             ps("lower_bound='1.2.3'"),
             "{\"pin_subpackage\":{\"name\":\"foo\",\"lower_bound\":\"1.2.3\",\"upper_bound\":\"x\"}}"
+        );
+        assert_eq!(ps("exact=False"), ps(""));
+        assert_eq!(
+            ps("exact=False, upper_bound='x.x'"),
+            "{\"pin_subpackage\":{\"name\":\"foo\",\"lower_bound\":\"x.x.x.x.x.x\",\"upper_bound\":\"x.x\"}}"
+        );
+        assert_eq!(
+            ps("exact=True"),
+            "{\"pin_subpackage\":{\"name\":\"foo\",\"exact\":true}}"
         );
     }
 
