@@ -415,9 +415,13 @@ fn render_grouped_dependencies(deps: &[DependencyInfo], long: bool) -> Vec<(Stri
 impl FinalizedRunDependencies {
     pub fn to_table(&self, table: comfy_table::Table, long: bool) -> comfy_table::Table {
         let mut table = table;
-        table
-            .set_content_arrangement(comfy_table::ContentArrangement::Dynamic)
-            .set_header(vec!["Name", "Spec"]);
+        // Without a TTY the terminal width is unknown and dynamic arrangement
+        // collapses the columns to a single character, so only wrap when we are on a
+        // terminal.
+        if table.is_tty() {
+            table.set_content_arrangement(comfy_table::ContentArrangement::Dynamic);
+        }
+        table.set_header(vec!["Name", "Spec"]);
 
         // Helper function to add a section header
         fn add_section_header(table: &mut comfy_table::Table, section_name: &str) {
