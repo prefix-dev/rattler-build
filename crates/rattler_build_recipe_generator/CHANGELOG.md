@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.26](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe_generator-v0.1.25...rattler_build_recipe_generator-v0.1.26) - 2026-12-10
+
+### Fixed
+
+- *(generate-recipe)* resolve LuaRocks rockspec revision for module/version ([#3008](https://github.com/prefix-dev/rattler-build/pull/3008))
+- map PyPI requirements to conda-forge names with parselmouth ([#2994](https://github.com/prefix-dev/rattler-build/pull/2994))
+- keep the PyPI tree version pin on the root package ([#2993](https://github.com/prefix-dev/rattler-build/pull/2993))
+- preserve PyPI console scripts after blank lines ([#2992](https://github.com/prefix-dev/rattler-build/pull/2992))
+- use published PyPI source URL when shorthand fails ([#2981](https://github.com/prefix-dev/rattler-build/pull/2981))
+- use package names for PyPI dependency tree lookups ([#2980](https://github.com/prefix-dev/rattler-build/pull/2980))
+- try the next PyPI index when an sdist is missing ([#2979](https://github.com/prefix-dev/rattler-build/pull/2979))
+
 ## [0.1.25](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe_generator-v0.1.24...rattler_build_recipe_generator-v0.1.25) - 2026-12-03
 
 ### Added
