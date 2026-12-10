@@ -228,7 +228,7 @@ url = "2.5.8"
 urlencoding = "2.1"
 walkdir = "2.5.0"
 which = "8.0.6"
-windows-sys = "0.61"
+windows-sys = "0.101"
 zip = { version = "9.8.1", default-features = false, features = ["deflate"] }
 zstd = "0.14.4"
 
