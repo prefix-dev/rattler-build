@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.26](https://github.com/prefix-dev/rattler-build/compare/rattler_build_source_cache-v0.1.25...rattler_build_source_cache-v0.1.26) - 2026-12-10
+
+### Fixed
+
+- *(test)* route only tested package to temp cache layer and limit concurrent downloads ([#2970](https://github.com/prefix-dev/rattler-build/pull/2970))
+
+### Other
+
+- update rattler to 0.55.13 ([#3020](https://github.com/prefix-dev/rattler-build/pull/3020))
+
 ## [0.1.25](https://github.com/prefix-dev/rattler-build/compare/rattler_build_source_cache-v0.1.24...rattler_build_source_cache-v0.1.25) - 2026-12-03
 
 ### Added

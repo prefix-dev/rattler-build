@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.28](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe-v0.1.27...rattler_build_recipe-v0.1.28) - 2026-12-10
+
+### Fixed
+
+- follow run exports of inherited staging outputs with `--up-to` ([#2991](https://github.com/prefix-dev/rattler-build/pull/2991))
+- order builds by the requirements of inherited staging outputs ([#2973](https://github.com/prefix-dev/rattler-build/pull/2973))
+
+### Other
+
+- update rattler to 0.55.13 ([#3020](https://github.com/prefix-dev/rattler-build/pull/3020))
+
 ## [0.1.27](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe-v0.1.26...rattler_build_recipe-v0.1.27) - 2026-12-03
 
 ### Added
