@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use jiff::Timestamp;
+use jiff_02::Timestamp;
 use pyo3::prelude::*;
 use rattler_build_package::{ArchiveType, FileCollector, FileEntry, PackageBuilder, PackageConfig};
 use rattler_conda_types::package::{BuildString, IndexJson};
@@ -289,6 +289,7 @@ pub fn assemble_package_py(
         .map_err(|e| RattlerBuildError::Other(format!("Invalid build string: {}", e)))?;
 
     // Build config
+    let timestamp = timestamp.map(crate::timestamp::from_python).transpose()?;
     let config = PackageConfig {
         compression_level,
         archive_type: archive_type.map(Into::into).unwrap_or(ArchiveType::Conda),
