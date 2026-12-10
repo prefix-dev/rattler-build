@@ -53,7 +53,7 @@ pub fn build_recipes_py(
     error_prefix_in_binary: bool,
     allow_symlinks_on_windows: bool,
     allow_absolute_license_paths: bool,
-    exclude_newer: Option<jiff::Timestamp>,
+    exclude_newer: Option<jiff_02::Timestamp>,
     build_num: Option<u64>,
     build_string_prefix: Option<String>,
     use_bz2: bool,
@@ -150,7 +150,9 @@ pub fn build_recipes_py(
         error_overlapping_files,
         error_unused_staging_files,
         allow_absolute_license_paths,
-        exclude_newer,
+        exclude_newer
+            .map(crate::timestamp::from_python)
+            .transpose()?,
         build_num,
         build_string_prefix,
         None, // markdown_summary

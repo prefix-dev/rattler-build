@@ -147,8 +147,12 @@ impl PyPackage {
 
     /// Build timestamp as a datetime object
     #[getter]
-    fn timestamp(&self) -> Option<jiff::Timestamp> {
-        self.index.timestamp.as_ref().map(|ts| ts.jiff_timestamp())
+    fn timestamp(&self) -> PyResult<Option<jiff_02::Timestamp>> {
+        self.index
+            .timestamp
+            .as_ref()
+            .map(|ts| crate::timestamp::to_python(ts.jiff_timestamp()))
+            .transpose()
     }
 
     /// Architecture (e.g., "x86_64")
@@ -403,7 +407,7 @@ impl PyPackage {
         dict.set_item("constrains", self.constrains())?;
         dict.set_item("license", self.license())?;
         dict.set_item("license_family", self.license_family())?;
-        dict.set_item("timestamp", self.timestamp())?;
+        dict.set_item("timestamp", self.timestamp()?)?;
         dict.set_item("arch", self.arch())?;
         dict.set_item("platform", self.platform())?;
         dict.set_item("path", self.path().to_string_lossy().to_string())?;

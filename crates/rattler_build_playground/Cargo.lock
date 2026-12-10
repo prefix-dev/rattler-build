@@ -238,9 +238,9 @@ dependencies = [
 
 [[package]]
 name = "astral_async_zip"
-version = "0.0.22"
+version = "0.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f8508d09c6bc6abd42767d1d43c7702891691484875ce94f7997da1301d95e9"
+checksum = "adefb98234d90e98944c7b952ad0882ccd9009f9a8fe65d086f199fc49a3f19f"
 dependencies = [
  "async-compression",
  "crc32fast",
@@ -1781,6 +1781,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "libyaml-rs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e126dda6f34391ab7b444f9922055facc83c07a910da3eb16f1e4d9c45dc777"
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2198,7 +2204,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rattler_build_jinja"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "fs-err",
  "indexmap 2.14.2",
@@ -2243,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_recipe"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "fs-err",
  "globset",
@@ -2276,9 +2282,8 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_recipe_generator"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
- "async-once-cell",
  "async-recursion",
  "flate2",
  "fs-err",
@@ -2306,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_script"
-version = "0.2.21"
+version = "0.2.22"
 dependencies = [
  "clap",
  "console",
@@ -2317,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_types"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "globset",
  "itertools 0.15.0",
@@ -2331,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_variant_config"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "fs-err",
  "marked-yaml",
@@ -2350,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_yaml_parser"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "marked-yaml",
  "miette",
@@ -2361,9 +2366,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_cache"
-version = "0.12.5"
+version = "0.12.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c418d502814f62d7ab37c36331ecebdb30007659953f3f9d2b7c451e03cd074"
+checksum = "534822d9febf1ed9ec168413501a71096a65d4403e0b43a9633165bfcf93a623"
 dependencies = [
  "anyhow",
  "astral-reqwest-middleware",
@@ -2394,9 +2399,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_conda_types"
-version = "0.59.0"
+version = "0.60.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ef4f430a53eaff9c94b0f31e5cf297f19923c1dae8d36bebb3b9b2e3f3109a5"
+checksum = "47f042f053d0be67ed66106c462a9f91ab487e057137c7d7911ef8633e15b886"
 dependencies = [
  "ahash",
  "core-foundation",
@@ -2408,7 +2413,7 @@ dependencies = [
  "hex",
  "indexmap 2.14.2",
  "itertools 0.15.0",
- "jiff 0.2.42",
+ "jiff 1.1.0",
  "lazy-regex",
  "memmap2",
  "nom",
@@ -2423,7 +2428,6 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "serde_with",
- "serde_yaml",
  "simd-json",
  "smallvec",
  "strum",
@@ -2432,13 +2436,14 @@ dependencies = [
  "tracing",
  "typed-path",
  "url",
+ "yaml_serde",
 ]
 
 [[package]]
 name = "rattler_conda_version"
-version = "0.2.2"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bf1f70c84553751f1f2f0d04cc0bdefcdf3a5235042c704c616e6d368484210"
+checksum = "0e8f368418a91617817c34ec666410baef00d098ec98282a9fdaae9bbb410883"
 dependencies = [
  "itertools 0.15.0",
  "nom",
@@ -2478,9 +2483,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_networking"
-version = "0.34.10"
+version = "0.34.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b6de05107903fd018781ae2400ebfa498b860dfa2476dcaa9ecf61a3aeca739"
+checksum = "ee0ca1ca756a3bf567499937471a3faa6614cc3c78fd3040170856c6f7db0c1f"
 dependencies = [
  "ambient-id",
  "astral-reqwest-middleware",
@@ -2506,9 +2511,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_package_streaming"
-version = "0.28.7"
+version = "0.29.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4f785dee4c1ca5efc124f8278ecbb5a84f8e66bac302b1e0467026ea9a8441d"
+checksum = "c838422e1bd2106a602751502ca2797251496f4c58311121da027c1e7d6613f8"
 dependencies = [
  "astral-reqwest-middleware",
  "astral-tokio-tar",
@@ -2525,7 +2530,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "http",
- "jiff 0.2.42",
+ "jiff 1.1.0",
  "pep440_rs",
  "rattler_conda_types",
  "rattler_digest",
@@ -2559,9 +2564,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_repodata_gateway"
-version = "0.38.6"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2886a17b77bb203b864a547b6b69bcf093f9bdc359150c452be1b5ed591130ae"
+checksum = "7c47fa7363b754702368c03adad0304928db5853b2677f0905acc2e561c4c17e"
 dependencies = [
  "ahash",
  "anyhow",
@@ -2587,7 +2592,7 @@ dependencies = [
  "humansize",
  "humantime",
  "itertools 0.15.0",
- "jiff 0.2.42",
+ "jiff 1.1.0",
  "js-sys",
  "libc",
  "memmap2",
@@ -4007,6 +4012,19 @@ dependencies = [
  "arraydeque",
  "encoding_rs",
  "hashlink",
+]
+
+[[package]]
+name = "yaml_serde"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33b729a08a9a6be689bbad3e2bf8015926db54b6622cc89c3a5f7dc174b9e918"
+dependencies = [
+ "indexmap 2.14.2",
+ "itoa",
+ "libyaml-rs",
+ "ryu",
+ "serde",
 ]
 
 [[package]]
