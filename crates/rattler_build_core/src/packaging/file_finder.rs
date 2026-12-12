@@ -195,6 +195,25 @@ fn find_new_files(
     }
 }
 
+/// Lexically remove `.` and `..` components from a path (without touching the
+/// filesystem).
+fn normalize_lexically(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 impl Files {
     /// Build a [`Files`] struct from an explicit list of paths that should end
     /// up in the package. Each entry must be either an absolute path that lives
@@ -224,6 +243,9 @@ impl Files {
             } else {
                 prefix.join(path)
             };
+            // Collapse `.` and `..` components so that e.g. `<prefix>/Library/../Lib/x`
+            // is recognised as living inside the prefix.
+            let resolved = normalize_lexically(&resolved);
 
             if resolved.strip_prefix(prefix).is_err() {
                 return Err(PackagingError::PackageFileOutsidePrefix(resolved));
@@ -497,6 +519,30 @@ mod test {
         assert!(new_files.contains(&prefix.join("bin/foo")));
         assert!(new_files.contains(&prefix.join("bin/bar")));
         assert_eq!(files.prefix, prefix);
+    }
+
+    #[test]
+    fn test_files_from_paths_normalizes_parent_dir() {
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let prefix = tempdir.path();
+
+        fs_err::create_dir_all(prefix.join("Library")).unwrap();
+        fs_err::create_dir_all(prefix.join("Lib")).unwrap();
+        fs_err::write(prefix.join("Lib/x"), b"x").unwrap();
+
+        let inputs = vec![prefix.join("Library/../Lib/x")];
+        let files = Files::from_paths(prefix, inputs, &Default::default(), None).unwrap();
+        assert!(files.new_files.contains(&prefix.join("Lib/x")));
+
+        // `..` that escapes the prefix is still rejected
+        let outside = tempfile::TempDir::new().unwrap();
+        fs_err::write(outside.path().join("e"), b"e").unwrap();
+        let sneaky = prefix
+            .join("..")
+            .join(outside.path().file_name().unwrap())
+            .join("e");
+        let err = Files::from_paths(prefix, vec![sneaky], &Default::default(), None);
+        assert!(err.is_err());
     }
 
     #[test]
