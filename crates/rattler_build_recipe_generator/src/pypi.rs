@@ -229,8 +229,84 @@ fn split_requirement(req: &str) -> (&str, &str) {
     req.split_at(end)
 }
 
+/// Extract PEP 508 extras (`[standard]` or `[socks, security]`) from the start
+/// of a requirement's version/marker suffix.
+fn split_dep_extras(version: &str) -> (Vec<&str>, &str) {
+    let trimmed = version.trim_start();
+    if let Some((extras_str, rest)) = trimmed.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        let extras = extras_str
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        (extras, rest)
+    } else {
+        (Vec::new(), version)
+    }
+}
+
+/// If `marker` is a simple `extra == "<name>"` or `extra == '<name>'`
+/// expression (optionally parenthesized), return the extra name.
+fn parse_extra_marker(marker: &str) -> Option<&str> {
+    let marker = marker.trim();
+    let marker = marker
+        .strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .map_or(marker, str::trim);
+    let rest = marker.strip_prefix("extra")?.trim_start();
+    let rest = rest.strip_prefix("==")?.trim_start();
+    if let Some(inner) = rest.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
+        && !inner.is_empty()
+        && !inner.contains('\'')
+    {
+        return Some(inner);
+    }
+    if let Some(inner) = rest.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+        && !inner.is_empty()
+        && !inner.contains('"')
+    {
+        return Some(inner);
+    }
+    None
+}
+
+/// If `req` is an optional dependency gated solely by `extra == "<group>"`,
+/// return `(group, match_spec)` for `requirements.extras`.
+///
+/// Inside `requirements.extras`, V3 MatchSpec syntax (such as `extras=[...]`)
+/// is supported even without `--v3`.
+fn format_extra_requirement(req: &str) -> Option<(String, String)> {
+    let (name, rest) = split_requirement(req);
+    let (dep_extras, rest) = split_dep_extras(rest);
+    let (version, marker) = rest.split_once(';')?;
+    let extra_group = parse_extra_marker(marker)?;
+    let version = version.trim();
+    let name = name.to_lowercase();
+
+    let formatted = if dep_extras.is_empty() {
+        if version.is_empty() {
+            name
+        } else {
+            format!("{name} {version}")
+        }
+    } else {
+        let extras_list = dep_extras.join(", ");
+        if version.is_empty() {
+            format!("{name}[extras=[{extras_list}]]")
+        } else {
+            format!("{name}[version=\"{version}\", extras=[{extras_list}]]")
+        }
+    };
+
+    Some((extra_group.to_string(), formatted))
+}
+
 fn format_requirement(req: &str) -> String {
     let (name, version) = split_requirement(req);
+
+    // Drop PEP 508 extras (`uvicorn[standard]`) for unconditional `run`/`host`
+    // requirements; V3 `extras=[...]` MatchSpec syntax in `run` requires `--v3`.
+    let (_, version) = split_dep_extras(version);
 
     // Handle markers separately
     if let Some((version, marker)) = version.split_once(';') {
@@ -940,11 +1016,20 @@ pub async fn create_recipe(
     if let Some(deps) = &metadata.info.requires_dist {
         for req in deps {
             let mapped_req = map_requirement(req, client, mapping_url).await;
-            let formatted_req = format_requirement(&mapped_req);
-            recipe
-                .requirements
-                .run
-                .push(formatted_req.trim_start_matches("- ").into());
+            if let Some((extra, formatted_req)) = format_extra_requirement(&mapped_req) {
+                recipe
+                    .requirements
+                    .extras
+                    .entry(extra)
+                    .or_default()
+                    .push(formatted_req.into());
+            } else {
+                let formatted_req = format_requirement(&mapped_req);
+                recipe
+                    .requirements
+                    .run
+                    .push(formatted_req.trim_start_matches("- ").into());
+            }
         }
     }
 
@@ -1157,6 +1242,114 @@ mod tests {
         assert_eq!(
             format_requirement("numpy>=2.0.0; extra == 'foo'"),
             "numpy >=2.0.0 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[test]
+    fn test_format_requirement_strips_extras() {
+        assert_eq!(format_requirement("uvicorn[standard]"), "uvicorn");
+        assert_eq!(
+            format_requirement("uvicorn[standard]>=0.12.0"),
+            "uvicorn >=0.12.0"
+        );
+        assert_eq!(
+            format_requirement("requests [socks, security] >=2.0"),
+            "requests >=2.0"
+        );
+        assert_eq!(
+            format_requirement("httpx[http2]>=0.27; extra == 'foo'"),
+            "httpx >=0.27 ;MARKER; extra == 'foo'"
+        );
+    }
+
+    #[test]
+    fn test_format_extra_requirement() {
+        assert_eq!(
+            format_extra_requirement("requests; extra == 'foo'"),
+            Some(("foo".to_string(), "requests".to_string()))
+        );
+        assert_eq!(
+            format_extra_requirement("numpy>=2.0.0; extra == \"plot\""),
+            Some(("plot".to_string(), "numpy >=2.0.0".to_string()))
+        );
+        assert_eq!(
+            format_extra_requirement("uvicorn[standard]; extra == 'all'"),
+            Some(("all".to_string(), "uvicorn[extras=[standard]]".to_string()))
+        );
+        assert_eq!(
+            format_extra_requirement("httpx[http2]>=0.27; extra == 'all'"),
+            Some((
+                "all".to_string(),
+                "httpx[version=\">=0.27\", extras=[http2]]".to_string()
+            ))
+        );
+        assert_eq!(
+            format_extra_requirement("requests [socks, security] >=2.0; (extra == 'net')"),
+            Some((
+                "net".to_string(),
+                "requests[version=\">=2.0\", extras=[socks, security]]".to_string()
+            ))
+        );
+        // Compound or non-extra markers stay in `run` as comments
+        assert_eq!(
+            format_extra_requirement("pywin32>=1.0; sys_platform == 'win32'"),
+            None
+        );
+        assert_eq!(
+            format_extra_requirement("foo>=1.0; extra == 'dev' and python_version < '3.11'"),
+            None
+        );
+        assert_eq!(format_extra_requirement("uvicorn[standard]>=0.12.0"), None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_generate_pypi_recipe_emits_extras() {
+        let (base_url, _) = serve_http(|path| {
+            if path != "/pypi/demo-extras/json" {
+                return ("404 Not Found", String::new());
+            }
+            let body = serde_json::json!({
+                "info": {
+                    "name": "demo-extras",
+                    "version": "1.0.0",
+                    "requires_dist": [
+                        "uvicorn[standard]>=0.12.0",
+                        "matplotlib>=3.8; extra == 'plot'",
+                        "httpx[http2]>=0.27; extra == 'all'",
+                        "pywin32>=1.0; sys_platform == 'win32'"
+                    ]
+                },
+                "releases": {"1.0.0": [{
+                    "filename": "demo_extras-1.0.0.tar.gz",
+                    "url": "https://example.invalid/demo_extras-1.0.0.tar.gz",
+                    "digests": {"sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+                }]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "demo-extras".to_string(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: false,
+            pypi_index_urls: vec![format!("{base_url}/pypi/")],
+        };
+
+        let yaml = generate_pypi_recipe_string(&opts).await.unwrap();
+        assert!(yaml.contains("    - uvicorn >=0.12.0\n"), "yaml:\n{yaml}");
+        assert!(
+            yaml.contains("    # - pywin32 >=1.0 # sys_platform == 'win32'"),
+            "yaml:\n{yaml}"
+        );
+        assert!(
+            yaml.contains(
+                "  extras:\n    all:\n      - httpx[version=\">=0.27\", extras=[http2]]\n    plot:\n      - matplotlib >=3.8\n"
+            ),
+            "yaml:\n{yaml}"
         );
     }
 

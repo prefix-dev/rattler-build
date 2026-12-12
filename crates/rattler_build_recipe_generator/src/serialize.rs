@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -324,6 +325,8 @@ pub struct Requirements {
     pub host: Vec<Requirement>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<Requirement>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<String, Vec<Requirement>>,
 }
 
 impl fmt::Display for Recipe {

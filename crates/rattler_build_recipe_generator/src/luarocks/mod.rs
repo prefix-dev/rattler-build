@@ -434,6 +434,7 @@ fn rockspec_to_recipe(rockspec: &LuarocksRockspec) -> miette::Result<Recipe> {
             build: vec!["luarocks".into()],
             host: vec!["lua".into()],
             run: vec!["lua".into()],
+            ..Default::default()
         },
         tests: vec![generate_require_test(rockspec)],
         about: About {
