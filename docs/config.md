@@ -36,6 +36,31 @@ You can specify custom channels via the `default-channels` option.
 default-channels = ["conda-forge", "bioconda"]
 ```
 
+## Multichannels
+
+A multichannel is a named group of channels that is requested as a whole, like the `defaults` channel of conda. Define them in the `multichannels` table:
+
+```toml title="config.toml"
+[multichannels]
+defaults = ["https://repo.anaconda.com/pkgs/main", "https://repo.anaconda.com/pkgs/r"]
+```
+
+Wherever a channel name is accepted (`-c/--channel`, `default-channels`, or `channel_sources` in a variant config), a name that matches a multichannel refers to all of its channels:
+
+```bash
+rattler-build build -c conda-forge -c defaults
+```
+
+The channels of a multichannel share one channel priority tier when solving. With strict channel priority, a package from a later channel of the group is not excluded just because an earlier channel of the group also has that package; channels outside the group are still excluded. The order of the channels within the group only breaks ties between otherwise identical packages.
+
+A multichannel can also be given inline on the command line as `NAME=CHANNEL,CHANNEL,...`, which takes precedence over a definition with the same name:
+
+```bash
+rattler-build build -c defaults=https://repo.anaconda.com/pkgs/main,https://repo.anaconda.com/pkgs/r
+```
+
+When several configuration files define a multichannel with the same name, the definition of the later file replaces the earlier one.
+
 ## Exclude newer packages
 
 Set `exclude-newer` to exclude recently published packages when resolving dependencies for builds, publishing, tests, and debug setup:

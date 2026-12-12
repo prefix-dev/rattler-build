@@ -9,7 +9,8 @@ use rattler_solve::{ChannelPriority, ExcludeNewer, SolveStrategy};
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    Directories, PackageIdentifier, PackagingSettings, PlatformWithVirtualPackages,
+    Directories, MultiChannelUrls, PackageIdentifier, PackagingSettings,
+    PlatformWithVirtualPackages,
 };
 
 use rattler_build_script::{EnvironmentIsolation, SandboxConfiguration};
@@ -45,6 +46,10 @@ pub struct BuildConfiguration {
     pub directories: Directories,
     /// The channels to use when resolving environments
     pub channels: Vec<ChannelUrl>,
+    /// The multichannels among `channels`, whose channels share one priority
+    /// tier when solving
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multichannels: Vec<MultiChannelUrls>,
     /// The channel priority that is used to resolve dependencies
     pub channel_priority: ChannelPriority,
     /// The solve strategy to use when resolving dependencies

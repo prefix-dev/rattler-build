@@ -27,7 +27,7 @@ rattler-build build [OPTIONS]
 - <a id="arg---host-platform" href="#arg---host-platform">`--host-platform <HOST_PLATFORM>`</a>
 :  The host platform for the build. If set, it will be used to determine also the target_platform (as long as it is not noarch)
 - <a id="arg---channel" href="#arg---channel">`--channel (-c) <CHANNELS>`</a>
-:  Add a channel to search for dependencies in
+:  Add a channel to search for dependencies in. A multichannel can be given by its name in the `multichannels` configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels share one priority tier when solving
 <br>May be provided more than once.
 - <a id="arg---variant-config" href="#arg---variant-config">`--variant-config (-m) <VARIANT_CONFIG>`</a>
 :  Variant configuration files for the build

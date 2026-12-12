@@ -1,6 +1,6 @@
 //! Debug command implementations: shell, host-add, build-add.
 
-use std::{path::PathBuf, str::FromStr};
+use std::path::PathBuf;
 
 use miette::IntoDiagnostic;
 use rattler_build::{
@@ -137,7 +137,7 @@ pub fn debug_create_patch(opts: CreatePatchOpts) -> miette::Result<()> {
 pub async fn debug_env_add(
     env_name: &str,
     opts: DebugEnvAddOpts,
-    _config: Option<Config>,
+    config: Option<Config>,
     log_handler: &Option<LoggingOutputHandler>,
 ) -> miette::Result<()> {
     let (_work_dir, directories_json) =
@@ -165,24 +165,22 @@ pub async fn debug_env_add(
         ));
     }
 
-    // Resolve channels
-    let channels: Vec<rattler_conda_types::ChannelUrl> = {
-        let channel_strs = opts.channels.unwrap_or_else(|| {
-            vec![rattler_conda_types::NamedChannelOrUrl::from_str("conda-forge").unwrap()]
-        });
-        let channel_config = rattler_conda_types::ChannelConfig::default_with_root_dir(
-            std::env::current_dir().into_diagnostic()?,
-        );
-        channel_strs
-            .iter()
-            .map(|c| {
-                c.clone()
-                    .into_channel(&channel_config)
-                    .expect("invalid channel")
-                    .base_url
-            })
-            .collect()
-    };
+    // Resolve channels, with names that match a multichannel of the
+    // configuration referring to all of its channels.
+    let channel_specs = opts.channels.unwrap_or_else(|| {
+        vec![rattler_conda_types::ChannelSpecifier::Channel(
+            rattler_conda_types::NamedChannelOrUrl::Name("conda-forge".to_string()),
+        )]
+    });
+    let channel_config = rattler_conda_types::ChannelConfig::default_with_root_dir(
+        std::env::current_dir().into_diagnostic()?,
+    );
+    let multichannels = config
+        .map(|config| config.multichannels.clone())
+        .unwrap_or_default();
+    let (channels, multichannels) =
+        rattler_build::types::resolve_channels(channel_specs, &multichannels, &channel_config)
+            .into_diagnostic()?;
 
     // Build a minimal Configuration using the builder directly
     let client = rattler_build::tool_configuration::reqwest_client_from_auth_storage(
@@ -209,6 +207,7 @@ pub async fn debug_env_add(
         &target_prefix,
         &opts.specs,
         &channels,
+        &multichannels,
         &tool_config,
         None,
     )

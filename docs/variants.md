@@ -237,6 +237,8 @@ You can specify the channels when building by adjusting `channel_sources` in you
 channel_sources: conda-forge/label/rust_dev,conda-forge
 ```
 
+A name that matches a [multichannel](config.md#multichannels) of the configuration refers to all of its channels.
+
 ## Prioritizing variants
 
 You might produce multiple variants for a package, but want to define a _priority_ for a given variant.
