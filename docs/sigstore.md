@@ -359,6 +359,8 @@ You don't need to look the IDs up: when a publisher without pinned IDs verifies,
 
 The rendered recipe stored in the package (`info/recipe/rendered_recipe.yaml`) always records the IDs the attestation was verified with: its `finalized_sources` section fills in the `repository_id` and `owner_id` of every publisher that did not pin them, so you can later check exactly which repository a package's source was attested by.
 
+The package also contains the attestation bundles themselves. Every publisher in `finalized_sources` gets a `bundle_sha256`, the SHA-256 of the verified Sigstore bundle that satisfied it, and that bundle is stored as `info/attestations/<bundle_sha256>.sigstore.json`. These are standard Sigstore bundles (PyPI provenance is converted to one), so anyone can verify a package's sources again later, even when the original attestation is no longer available upstream. When `publishers` is omitted, no bundle is stored. [`rattler-build rebuild`](rebuild.md#source-attestations) verifies the sources against these stored bundles instead of downloading the attestations again.
+
 ## Verifying attestations
 
 Once packages are published with attestations, they can be verified using several tools:

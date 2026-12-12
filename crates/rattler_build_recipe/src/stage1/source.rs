@@ -197,6 +197,11 @@ pub struct Publisher {
     /// Optional deployment environment the signing workflow must have run in
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
+    /// SHA-256 of the verified attestation bundle that satisfied this
+    /// publisher, stored as `info/attestations/<sha256>.sigstore.json` in the
+    /// package. Only set in the finalized sources of a build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_sha256: Option<String>,
 }
 
 impl Publisher {
@@ -373,6 +378,7 @@ pub fn parse_publisher_string(s: &str) -> Result<Publisher, String> {
         repository_id,
         owner_id,
         environment: None,
+        bundle_sha256: None,
     })
 }
 

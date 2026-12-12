@@ -257,6 +257,10 @@ pub struct Configuration {
     /// This is only useful for other libraries that build their own environments and only use Rattler-Build
     /// to execute scripts / bundle up files.
     pub environments_externally_managed: bool,
+
+    /// A directory of attestation bundles that source attestations are
+    /// verified against instead of downloading them (used by `rebuild`)
+    pub attestation_bundles: Option<PathBuf>,
 }
 
 /// Get the authentication storage from the given file
@@ -320,6 +324,7 @@ pub struct ConfigurationBuilder {
     allow_symlinks_on_windows: bool,
     allow_absolute_license_paths: bool,
     environments_externally_managed: bool,
+    attestation_bundles: Option<PathBuf>,
 }
 
 impl Configuration {
@@ -358,6 +363,7 @@ impl ConfigurationBuilder {
             allow_symlinks_on_windows: false,
             allow_absolute_license_paths: false,
             environments_externally_managed: false,
+            attestation_bundles: None,
         }
     }
 
@@ -480,6 +486,15 @@ impl ConfigurationBuilder {
     pub fn with_keep_build(self, keep_build: bool) -> Self {
         Self {
             no_clean: keep_build,
+            ..self
+        }
+    }
+
+    /// Verify source attestations against the `*.sigstore.json` bundles in
+    /// this directory instead of downloading them.
+    pub fn with_attestation_bundles(self, attestation_bundles: Option<PathBuf>) -> Self {
+        Self {
+            attestation_bundles,
             ..self
         }
     }
@@ -644,6 +659,7 @@ impl ConfigurationBuilder {
             allow_symlinks_on_windows: self.allow_symlinks_on_windows,
             allow_absolute_license_paths: self.allow_absolute_license_paths,
             environments_externally_managed: self.environments_externally_managed,
+            attestation_bundles: self.attestation_bundles,
         }
     }
 }

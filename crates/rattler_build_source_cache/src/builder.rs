@@ -11,6 +11,7 @@ pub struct SourceCacheBuilder {
     enable_compression: bool,
     max_concurrent_downloads: usize,
     progress_handler: Option<Box<dyn ProgressHandler>>,
+    attestation_bundles: Option<PathBuf>,
 }
 
 /// Trait for handling progress updates
@@ -39,6 +40,7 @@ impl Default for SourceCacheBuilder {
             enable_compression: true,
             max_concurrent_downloads: 4,
             progress_handler: None,
+            attestation_bundles: None,
         }
     }
 }
@@ -79,6 +81,14 @@ impl SourceCacheBuilder {
         self
     }
 
+    /// Verify attestations against the `*.sigstore.json` bundles in this
+    /// directory (such as the `info/attestations` of a package being
+    /// rebuilt) instead of downloading them
+    pub fn attestation_bundles<P: Into<PathBuf>>(mut self, dir: P) -> Self {
+        self.attestation_bundles = Some(dir.into());
+        self
+    }
+
     /// Build the SourceCache instance
     pub async fn build(self) -> Result<SourceCache, CacheError> {
         // Use default cache directory if not specified
@@ -99,7 +109,13 @@ impl SourceCacheBuilder {
             .client
             .unwrap_or_else(|| BaseClient::builder().timeout(300).build());
 
-        SourceCache::new(cache_dir, client, self.progress_handler).await
+        SourceCache::new(
+            cache_dir,
+            client,
+            self.progress_handler,
+            self.attestation_bundles,
+        )
+        .await
     }
 }
 
