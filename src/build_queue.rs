@@ -10,7 +10,9 @@ use std::{
 };
 
 use rattler_build_core::Variable;
-use rattler_build_recipe::stage1::{Dependency, TestType};
+use rattler_build_recipe::stage1::{
+    Dependency, Requirements, TestType, requirements::IgnoreRunExports,
+};
 use rattler_build_types::{NormalizedKey, PinError};
 use rattler_conda_types::{
     MatchSpec, PackageName, ParseMatchSpecError, ParseMatchSpecOptions, RepodataRevision,
@@ -513,10 +515,9 @@ impl<'a> BuildReadiness<'a> {
         &self,
         build_environment_outputs: &[usize],
         consumer: &Output,
+        ignore_run_exports: &IgnoreRunExports,
         availability: &mut HashMap<InstallKey, bool>,
     ) -> Result<bool, BuildQueueError> {
-        let ignore_run_exports = &consumer.recipe.requirements().ignore_run_exports;
-
         for &output_index in build_environment_outputs {
             let provider = &self.done_outputs[output_index];
             if ignore_run_exports.from_package.contains(provider.name()) {
@@ -561,10 +562,43 @@ impl<'a> BuildReadiness<'a> {
         Ok(true)
     }
 
-    /// Checks whether all locally planned inputs needed to build an output are available.
+    /// Checks whether all locally planned inputs needed to build an output are
+    /// available, including those of the staging caches built for it.
     fn can_build(&self, output: &Output) -> Result<bool, BuildQueueError> {
-        let requirements = output.recipe.requirements();
         let mut availability = HashMap::new();
+        let environments = std::iter::once((
+            output.recipe.requirements(),
+            output.recipe.build().merge_build_and_host_envs,
+        ))
+        .chain(
+            output
+                .recipe
+                .staging_caches
+                .iter()
+                .map(|cache| (&cache.requirements, cache.build.merge_build_and_host_envs)),
+        );
+        for (requirements, merge_build_and_host_envs) in environments {
+            if !self.environment_is_built(
+                requirements,
+                merge_build_and_host_envs,
+                output,
+                &mut availability,
+            )? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Checks whether the local outputs needed by one build and host
+    /// environment of `output` are available.
+    fn environment_is_built(
+        &self,
+        requirements: &Requirements,
+        merge_build_and_host_envs: bool,
+        output: &Output,
+        availability: &mut HashMap<InstallKey, bool>,
+    ) -> Result<bool, BuildQueueError> {
         let mut direct_build_outputs = Vec::new();
 
         for dependency in &requirements.build {
@@ -574,7 +608,7 @@ impl<'a> BuildReadiness<'a> {
                 output,
                 output.variant(),
                 &mut HashSet::new(),
-                &mut availability,
+                availability,
                 &mut closure,
             )? {
                 return Ok(false);
@@ -590,18 +624,19 @@ impl<'a> BuildReadiness<'a> {
                 output,
                 output.variant(),
                 &mut HashSet::new(),
-                &mut availability,
+                availability,
                 &mut Vec::new(),
             )? {
                 return Ok(false);
             }
         }
 
-        if !output.recipe.build().merge_build_and_host_envs
+        if !merge_build_and_host_envs
             && !self.strong_build_run_exports_are_built(
                 &direct_build_outputs,
                 output,
-                &mut availability,
+                &requirements.ignore_run_exports,
+                availability,
             )?
         {
             return Ok(false);
@@ -1018,9 +1053,17 @@ fn required_planned_packages(
     }
     let mut required: HashMap<PackageName, HashSet<PackageName>> = HashMap::new();
     for output in outputs {
-        let requirements = output.recipe.requirements();
-        let mut direct = local_only(&requirements.build);
-        direct.extend(local_only(&requirements.host));
+        let mut direct = Vec::new();
+        for requirements in std::iter::once(output.recipe.requirements()).chain(
+            output
+                .recipe
+                .staging_caches
+                .iter()
+                .map(|cache| &cache.requirements),
+        ) {
+            direct.extend(local_only(&requirements.build));
+            direct.extend(local_only(&requirements.host));
+        }
         required.entry(output.name().clone()).or_default().extend(
             closure_without(direct, &run, output.name())
                 .into_iter()
@@ -1220,6 +1263,20 @@ system_tools: {{}}
     fn can_start(queue: &mut OutputBuildQueue, name: &str) -> bool {
         std::iter::from_fn(|| queue.next_ready_parallel(1, true, |_| true).unwrap())
             .any(|output| output.name().as_normalized() == name)
+    }
+
+    #[test]
+    fn waits_for_the_host_dependency_of_a_staging_cache() {
+        // `app` inherits a staging output that host-depends on `lib` (#2976)
+        let lib = output("lib", "h0_0", &[], &[], false);
+        let mut app = output("app", "h0_0", &[], &[], false);
+        app.recipe.staging_caches =
+            vec![serde_yaml::from_str("name: stage\nrequirements:\n  host: [lib]").unwrap()];
+        let mut queue = OutputBuildQueue::new(vec![lib.clone(), app], Vec::new());
+
+        assert!(!can_start(&mut queue, "app"));
+        queue.record_processed(output("lib", "h0_0", &[], &[], true));
+        assert!(can_start(&mut queue, "app"));
     }
 
     #[test]
