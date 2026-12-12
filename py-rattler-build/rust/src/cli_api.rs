@@ -14,7 +14,7 @@ use ::rattler_build::{
 use clap::ValueEnum;
 use pyo3::prelude::*;
 use rattler_build_script::EnvironmentIsolation;
-use rattler_conda_types::{NamedChannelOrUrl, Subdir};
+use rattler_conda_types::{ChannelSpecifier, Subdir};
 use rattler_config::config::build::PackageFormatAndCompression;
 
 use crate::error::RattlerBuildError;
@@ -112,7 +112,7 @@ pub fn build_recipes_py(
             channel
                 .iter()
                 .map(|c| {
-                    NamedChannelOrUrl::from_str(c)
+                    ChannelSpecifier::from_str(c)
                         .map_err(|e| RattlerBuildError::ChannelPriority(e.to_string()))
                         .map_err(|e| e.into())
                 })
@@ -202,7 +202,7 @@ pub fn test_package_py(
             channel
                 .iter()
                 .map(|c| {
-                    NamedChannelOrUrl::from_str(c)
+                    ChannelSpecifier::from_str(c)
                         .map_err(|e| RattlerBuildError::ChannelPriority(e.to_string()))
                         .map_err(|e| e.into())
                 })

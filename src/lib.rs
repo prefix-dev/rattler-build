@@ -60,8 +60,8 @@ use rattler_build_core::{consts, subpackages_for_output};
 use rattler_build_recipe::stage0;
 use rattler_build_variant_config::VariantConfig;
 use rattler_conda_types::{
-    NamedChannelOrUrl, NoArchType, RepodataRevision, Subdir, compression_level::CompressionLevel,
-    package::CondaArchiveType,
+    ChannelSpecifier, NamedChannelOrUrl, NoArchType, RepodataRevision, Subdir,
+    compression_level::CompressionLevel, package::CondaArchiveType,
 };
 use rattler_config::config::build::PackageFormatAndCompression;
 use rattler_index::ensure_channel_initialized_fs;
@@ -74,7 +74,9 @@ use script::LocalRunner;
 use system_tools::SystemTools;
 use tool_configuration::{Configuration, ContinueOnFailure, SkipExisting, TestStrategy};
 use types::Directories;
-use types::{BuildConfiguration, BuildSummary, PackagingSettings, build_reindexed_channels};
+use types::{
+    BuildConfiguration, BuildSummary, PackagingSettings, build_reindexed_channels, resolve_channels,
+};
 
 use crate::metadata::{Output, PlatformWithVirtualPackages};
 use crate::publish::{
@@ -515,7 +517,11 @@ pub async fn get_build_output(
                     .to_string()
                     .split(',')
                     .map(str::trim)
-                    .map(|s| NamedChannelOrUrl::from_str(s).into_diagnostic())
+                    .map(|s| {
+                        NamedChannelOrUrl::from_str(s)
+                            .map(ChannelSpecifier::Channel)
+                            .into_diagnostic()
+                    })
                     .collect::<miette::Result<Vec<_>>>()?,
             )
         } else {
@@ -542,14 +548,17 @@ pub async fn get_build_output(
             build_data
                 .channels
                 .clone()
-                .unwrap_or(vec![NamedChannelOrUrl::Name("conda-forge".to_string())])
+                .unwrap_or(vec![ChannelSpecifier::Channel(NamedChannelOrUrl::Name(
+                    "conda-forge".to_string(),
+                ))])
         });
 
-        let channels = channels
-            .into_iter()
-            .map(|c| c.into_base_url(&tool_config.channel_config))
-            .collect::<Result<Vec<_>, _>>()
-            .into_diagnostic()?;
+        let (channels, multichannels) = resolve_channels(
+            channels,
+            &build_data.common.multichannels,
+            &tool_config.channel_config,
+        )
+        .into_diagnostic()?;
 
         let virtual_package_override = VirtualPackageOverrides::from_env();
         let output = Output {
@@ -582,6 +591,7 @@ pub async fn get_build_output(
                 .build()
                 .into_diagnostic()?,
                 channels,
+                multichannels,
                 channel_priority: tool_config.channel_priority,
                 solve_strategy: SolveStrategy::Highest,
                 timestamp,
@@ -667,6 +677,7 @@ async fn run_queued_tests(
                     .await
                     .into_diagnostic()
                     .context("failed to reindex output channel")?,
+                multichannels: output.build_configuration.multichannels.clone(),
                 channel_priority: tool_configuration.channel_priority,
                 solve_strategy: SolveStrategy::Highest,
                 tool_configuration: tool_configuration.clone(),
@@ -974,14 +985,18 @@ pub async fn run_test(
         .with_channel_priority(test_data.common.channel_priority)
         .finish();
 
-    let channels = test_data
-        .channels
-        .unwrap_or(vec![NamedChannelOrUrl::Name("conda-forge".to_string())]);
-    let channels = channels
-        .into_iter()
-        .map(|c| c.into_base_url(&tool_config.channel_config))
-        .collect::<Result<Vec<_>, _>>()
-        .into_diagnostic()?;
+    let channels =
+        test_data
+            .channels
+            .unwrap_or(vec![ChannelSpecifier::Channel(NamedChannelOrUrl::Name(
+                "conda-forge".to_string(),
+            ))]);
+    let (channels, multichannels) = resolve_channels(
+        channels,
+        &test_data.common.multichannels,
+        &tool_config.channel_config,
+    )
+    .into_diagnostic()?;
 
     let tempdir = tempfile::tempdir().into_diagnostic()?;
 
@@ -993,6 +1008,7 @@ pub async fn run_test(
         keep_test_prefix: false,
         test_index: test_data.test_index,
         channels,
+        multichannels,
         channel_priority: tool_config.channel_priority,
         solve_strategy: SolveStrategy::Highest,
         tool_configuration: tool_config,

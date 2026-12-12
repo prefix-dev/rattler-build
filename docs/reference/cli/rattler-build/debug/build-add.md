@@ -19,7 +19,7 @@ rattler-build debug build-add [OPTIONS] <SPECS>...
 
 ## Options
 - <a id="arg---channel" href="#arg---channel">`--channel (-c) <CHANNELS>`</a>
-:  Channels to search for packages in
+:  Channels to search for packages in. A multichannel can be given by its name in the `multichannels` configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels share one priority tier when solving
 <br>May be provided more than once.
 - <a id="arg---work-dir" href="#arg---work-dir">`--work-dir <WORK_DIR>`</a>
 :  Work directory to use (reads from last build in rattler-build-log.txt if not specified)
