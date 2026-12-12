@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.30](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.29...rattler_build_core-v0.2.30) - 2026-12-12
+
+### Other
+
+- update Cargo.toml dependencies
+
 ## [0.2.29](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.28...rattler_build_core-v0.2.29) - 2026-12-10
 
 ### Fixed
