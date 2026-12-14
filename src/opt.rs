@@ -6,11 +6,16 @@ use clap::{Parser, ValueEnum, builder::ArgPredicate, crate_version};
 use clap_complete::{Generator, shells};
 use clap_complete_nushell::Nushell;
 use clap_verbosity_flag::{InfoLevel, Verbosity};
+use miette::IntoDiagnostic;
 use rattler_build_script::{SandboxArguments, SandboxConfiguration};
 use rattler_conda_types::{
     NamedChannelOrUrl, Subdir, compression_level::CompressionLevel, package::CondaArchiveType,
 };
-use rattler_config::config::build::PackageFormatAndCompression;
+use rattler_config::config::{
+    build::PackageFormatAndCompression, concurrency::ConcurrencyConfig,
+    package_cache::PackageCacheConfig, proxy::ProxyConfig, repodata_config::RepodataConfig,
+    tls::TlsRootCerts,
+};
 use rattler_networking::mirror_middleware;
 #[cfg(feature = "s3")]
 use rattler_networking::s3_middleware;
@@ -22,7 +27,10 @@ use url::Url;
 use crate::{
     config::Config,
     console_utils::{Color, LogStyle},
-    tool_configuration::{ContinueOnFailure, ParallelBuilds, SkipExisting, TestStrategy},
+    tool_configuration::{
+        self, Configuration, ConfigurationBuilder, ContinueOnFailure, ParallelBuilds, SkipExisting,
+        TestStrategy,
+    },
 };
 #[cfg(feature = "recipe-generation")]
 use rattler_build_recipe_generator::GenerateRecipeOpts;
@@ -475,7 +483,12 @@ pub struct CommonData {
     pub use_bz2: bool,
     pub use_sharded: bool,
     pub exclude_newer: Option<rattler_config::config::exclude_newer::ExcludeNewerConfig>,
-    pub package_cache: rattler_config::config::package_cache::PackageCacheConfig,
+    pub package_cache: PackageCacheConfig,
+    pub tls_no_verify: bool,
+    pub tls_root_certs: Option<TlsRootCerts>,
+    pub proxy_config: ProxyConfig,
+    pub repodata_config: RepodataConfig,
+    pub concurrency: ConcurrencyConfig,
 }
 
 impl CommonData {
@@ -529,7 +542,7 @@ impl CommonData {
             output_dir: output_dir.unwrap_or_else(|| PathBuf::from("./output")),
             experimental,
             v3,
-            auth_file,
+            auth_file: auth_file.or_else(|| config.authentication_override_file.clone()),
             #[cfg(feature = "s3")]
             s3_config,
             mirror_config,
@@ -540,7 +553,48 @@ impl CommonData {
             use_sharded,
             exclude_newer: config.exclude_newer.clone(),
             package_cache: config.package_cache.clone(),
+            tls_no_verify: config.tls_no_verify.unwrap_or(false),
+            tls_root_certs: config.tls_root_certs,
+            proxy_config: config.proxy_config.clone(),
+            repodata_config: config.repodata_config.clone(),
+            concurrency: config.concurrency.clone(),
         }
+    }
+
+    /// A tool configuration builder with the HTTP client, channel, repodata,
+    /// package cache, and concurrency settings of these options.
+    pub fn tool_config_builder(&self) -> miette::Result<ConfigurationBuilder> {
+        let proxies =
+            rattler_networking::proxy::proxies_from_config(&self.proxy_config).into_diagnostic()?;
+        let client = tool_configuration::reqwest_client_builder(
+            self.auth_file.clone(),
+            #[cfg(feature = "s3")]
+            self.s3_config.clone(),
+            self.mirror_config.clone(),
+            self.allow_insecure_host.clone(),
+        )
+        .into_diagnostic()?
+        .tls_no_verify(self.tls_no_verify)
+        .webpki_roots(self.tls_root_certs == Some(TlsRootCerts::Webpki))
+        .proxies(proxies)
+        .build();
+        // `downloads` has no unset state; treat its default as unset so the
+        // I/O concurrency limit keeps capping requests.
+        let max_concurrent_downloads = (self.concurrency.downloads
+            != ConcurrencyConfig::default().downloads)
+            .then_some(self.concurrency.downloads);
+
+        Ok(Configuration::builder()
+            .with_reqwest_client(client)
+            .with_channel_priority(self.channel_priority)
+            .with_allow_insecure_host(self.allow_insecure_host.clone())
+            .with_zstd_repodata_enabled(self.use_zstd)
+            .with_bz2_repodata_enabled(self.use_bz2)
+            .with_sharded_repodata_enabled(self.use_sharded)
+            .with_repodata_config(self.repodata_config.clone())
+            .with_package_cache_config(self.package_cache.clone())
+            .with_max_concurrent_downloads(max_concurrent_downloads)
+            .with_max_concurrent_solves(self.concurrency.solves))
     }
 
     /// Create from CLI options and config file

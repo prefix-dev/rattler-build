@@ -105,6 +105,58 @@ The layers apply to builds, tests, rebuilds, publishing, and `rattler-build debu
 When testing a package, Rattler-Build extracts the package under test into a temporary cache, never into a configured layer.
 A later configuration file that sets `layers` replaces the list from earlier files, and `layers = []` clears it.
 
+## Network settings
+
+Rattler-Build uses the same network settings as pixi for every download: repodata, packages, and recipe sources.
+
+```toml title="config.toml"
+# Skip TLS certificate verification for every host. To skip it only for some
+# hosts, pass `--allow-insecure-host` instead.
+tls-no-verify = false
+
+# `system` (the default) trusts the operating system's certificate store,
+# `webpki` only the bundled Mozilla root certificates. `SSL_CERT_FILE` and
+# `SSL_CERT_DIR` take precedence over `webpki`.
+tls-root-certs = "system"
+
+# A credentials file used in addition to the default credential stores.
+# `--auth-file` takes precedence.
+authentication-override-file = "/path/to/credentials.json"
+
+[proxy-config]
+https = "http://proxy.example.com:8080"
+http = "http://proxy.example.com:8080"
+non-proxy-hosts = [".cn", "localhost", "[::1]"]
+```
+
+Without `proxy-config`, Rattler-Build still honors the `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment variables.
+
+## Repodata
+
+The `repodata-config` section turns off repodata variants, either for all channels or for channels whose URL starts with the given prefix:
+
+```toml title="config.toml"
+[repodata-config]
+disable-bzip2 = true
+
+[repodata-config."https://prefix.dev/my-channel"]
+disable-zstd = true
+disable-sharded = true
+```
+
+A variant disabled through the `RATTLER_ZSTD`, `RATTLER_BZ2`, or `RATTLER_SHARDED` environment variables stays disabled for every channel.
+
+## Concurrency
+
+```toml title="config.toml"
+[concurrency]
+# The maximum number of concurrent HTTP requests. Without it, requests are
+# limited by `--io-concurrency-limit`, which defaults to 8 times the number of CPUs.
+downloads = 16
+# How many environments are solved at the same time. Defaults to the number of CPUs.
+solves = 4
+```
+
 ## Mirror configuration
 
 By specifying the `mirrors` section, you can instruct Rattler-Build to use mirrors when building.

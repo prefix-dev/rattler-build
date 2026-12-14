@@ -14,7 +14,11 @@ use clap::ValueEnum;
 use rattler::package_cache::PackageCache;
 use rattler_build_script::runner::{LocalRunner, Runner};
 use rattler_conda_types::{ChannelConfig, Subdir};
-use rattler_config::config::package_cache::PackageCacheConfig;
+use rattler_config::config::{
+    concurrency::default_max_concurrent_solves,
+    package_cache::PackageCacheConfig,
+    repodata_config::{RepodataChannelConfig, RepodataConfig},
+};
 #[cfg(feature = "s3")]
 use rattler_networking::s3_middleware;
 use rattler_networking::{
@@ -22,7 +26,7 @@ use rattler_networking::{
     authentication_storage::{AuthenticationStorageError, backends::file::FileStorage},
     mirror_middleware,
 };
-use rattler_repodata_gateway::Gateway;
+use rattler_repodata_gateway::{Gateway, SourceConfig};
 use rattler_solve::ChannelPriority;
 #[cfg(feature = "s3")]
 use thiserror::Error;
@@ -202,6 +206,14 @@ pub struct Configuration {
     /// Concurrency limit for I/O operations
     pub io_concurrency_limit: Option<usize>,
 
+    /// The maximum number of concurrent HTTP requests. Falls back to
+    /// `io_concurrency_limit` when unset.
+    pub max_concurrent_downloads: Option<usize>,
+
+    /// Limits how many environments are solved at the same time. Shared by
+    /// all clones of this configuration.
+    pub(crate) solve_semaphore: Arc<tokio::sync::Semaphore>,
+
     /// The package cache to use to store packages in.
     pub package_cache: PackageCache,
 
@@ -284,6 +296,24 @@ pub fn reqwest_client_from_auth_storage(
     mirror_middleware_config: HashMap<Url, Vec<mirror_middleware::Mirror>>,
     allow_insecure_host: Option<Vec<String>>,
 ) -> Result<rattler_build_networking::BaseClient, AuthenticationStorageError> {
+    Ok(reqwest_client_builder(
+        auth_file,
+        #[cfg(feature = "s3")]
+        s3_middleware_config,
+        mirror_middleware_config,
+        allow_insecure_host,
+    )?
+    .build())
+}
+
+/// Like [`reqwest_client_from_auth_storage`], but returns the builder so that
+/// further settings, such as TLS or proxies, can be applied.
+pub fn reqwest_client_builder(
+    auth_file: Option<PathBuf>,
+    #[cfg(feature = "s3")] s3_middleware_config: HashMap<String, s3_middleware::S3Config>,
+    mirror_middleware_config: HashMap<Url, Vec<mirror_middleware::Mirror>>,
+    allow_insecure_host: Option<Vec<String>>,
+) -> Result<rattler_build_networking::BaseClientBuilder, AuthenticationStorageError> {
     let builder = rattler_build_networking::BaseClient::builder()
         .user_agent(APP_USER_AGENT)
         .timeout(5 * 60)
@@ -291,7 +321,7 @@ pub fn reqwest_client_from_auth_storage(
         .with_auth_file(auth_file)?;
     #[cfg(feature = "s3")]
     let builder = builder.with_s3(s3_middleware_config);
-    Ok(builder.with_mirrors(mirror_middleware_config).build())
+    Ok(builder.with_mirrors(mirror_middleware_config))
 }
 
 /// A builder for a [`Configuration`].
@@ -311,6 +341,9 @@ pub struct ConfigurationBuilder {
     channel_config: Option<ChannelConfig>,
     compression_threads: Option<u32>,
     io_concurrency_limit: Option<usize>,
+    max_concurrent_downloads: Option<usize>,
+    max_concurrent_solves: usize,
+    repodata_config: RepodataConfig,
     channel_priority: ChannelPriority,
     allow_insecure_host: Option<Vec<String>>,
     continue_on_failure: ContinueOnFailure,
@@ -350,6 +383,9 @@ impl ConfigurationBuilder {
             channel_config: None,
             compression_threads: None,
             io_concurrency_limit: None,
+            max_concurrent_downloads: None,
+            max_concurrent_solves: default_max_concurrent_solves(),
+            repodata_config: RepodataConfig::default(),
             channel_priority: ChannelPriority::Strict,
             allow_insecure_host: None,
             continue_on_failure: ContinueOnFailure::No,
@@ -474,6 +510,33 @@ impl ConfigurationBuilder {
     pub fn with_io_concurrency_limit(self, io_concurrency_limit: Option<usize>) -> Self {
         Self {
             io_concurrency_limit,
+            ..self
+        }
+    }
+
+    /// Set the maximum number of concurrent HTTP requests, or `None` to use
+    /// the I/O concurrency limit.
+    pub fn with_max_concurrent_downloads(self, max_concurrent_downloads: Option<usize>) -> Self {
+        Self {
+            max_concurrent_downloads,
+            ..self
+        }
+    }
+
+    /// Set how many environments may be solved at the same time.
+    pub fn with_max_concurrent_solves(self, max_concurrent_solves: usize) -> Self {
+        Self {
+            max_concurrent_solves,
+            ..self
+        }
+    }
+
+    /// Set the `repodata-config` section of the configuration: which repodata
+    /// variants to fetch, by default and per channel. A variant disabled with
+    /// [`Self::with_zstd_repodata_enabled`] and its siblings stays disabled.
+    pub fn with_repodata_config(self, repodata_config: RepodataConfig) -> Self {
+        Self {
+            repodata_config,
             ..self
         }
     }
@@ -604,21 +667,33 @@ impl ConfigurationBuilder {
                 std::env::current_dir().unwrap_or_else(|_err| PathBuf::from("/")),
             )
         });
+        // `SourceConfig::from` keeps `missing_shards_are_empty` false: we solve
+        // against the full cached repodata, so a missing shard should surface
+        // as an error rather than "no records".
+        let source_config = |config: RepodataChannelConfig| {
+            let source = SourceConfig::from(config);
+            SourceConfig {
+                zstd_enabled: source.zstd_enabled && self.use_zstd,
+                bz2_enabled: source.bz2_enabled && self.use_bz2,
+                sharded_enabled: source.sharded_enabled && self.use_sharded,
+                ..source
+            }
+        };
         let repodata_gateway = Gateway::builder()
             .with_cache_dir(cache_dir.join(rattler_cache::REPODATA_CACHE_DIR))
             .with_package_cache(package_cache.clone())
             .with_client(client.get_client().clone())
             .with_channel_config(rattler_repodata_gateway::ChannelConfig {
-                default: rattler_repodata_gateway::SourceConfig {
-                    zstd_enabled: self.use_zstd,
-                    bz2_enabled: self.use_bz2,
-                    sharded_enabled: self.use_sharded,
-                    cache_action: Default::default(),
-                    // We solve against the full cached repodata, so a missing
-                    // shard should surface as an error rather than "no records".
-                    missing_shards_are_empty: false,
-                },
-                per_channel: Default::default(),
+                default: source_config(self.repodata_config.default.clone()),
+                per_channel: self
+                    .repodata_config
+                    .per_channel
+                    .iter()
+                    .map(|(url, config)| {
+                        let config = config.merge(self.repodata_config.default.clone());
+                        (url.clone(), source_config(config))
+                    })
+                    .collect(),
             })
             .finish();
 
@@ -644,6 +719,8 @@ impl ConfigurationBuilder {
             channel_config,
             compression_threads: self.compression_threads,
             io_concurrency_limit: self.io_concurrency_limit,
+            max_concurrent_downloads: self.max_concurrent_downloads,
+            solve_semaphore: Arc::new(tokio::sync::Semaphore::new(self.max_concurrent_solves)),
             package_cache,
             repodata_gateway,
             displayed_channel_notices: Arc::new(Mutex::new(HashSet::new())),

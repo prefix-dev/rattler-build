@@ -184,20 +184,19 @@ pub async fn debug_env_add(
             .collect()
     };
 
-    // Build a minimal Configuration using the builder directly
-    let client = rattler_build::tool_configuration::reqwest_client_from_auth_storage(
-        opts.auth_file,
-        #[cfg(feature = "s3")]
-        Default::default(),
-        Default::default(),
+    let common = rattler_build::opt::CommonData::new(
         None,
-    )
-    .into_diagnostic()?;
-
-    let mut builder = rattler_build::tool_configuration::Configuration::builder()
-        .with_reqwest_client(client)
-        .with_channel_priority(rattler_solve::ChannelPriority::Strict)
-        .with_package_cache_config(config.map(|c| c.common.package_cache).unwrap_or_default());
+        false,
+        false,
+        opts.auth_file,
+        config.unwrap_or_default(),
+        None,
+        None,
+        true,
+        true,
+        true,
+    );
+    let mut builder = common.tool_config_builder()?;
 
     if let Some(handler) = log_handler {
         builder = builder.with_logging_output_handler(handler.clone());

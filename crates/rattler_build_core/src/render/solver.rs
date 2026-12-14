@@ -116,6 +116,11 @@ pub async fn solve_environment(
         // Next, use a solver to solve this specific problem. This provides us with all
         // the operations we need to apply to our environment to bring it up to
         // date.
+        let _permit = tool_configuration
+            .solve_semaphore
+            .acquire()
+            .await
+            .into_diagnostic()?;
         let solver_result = tool_configuration
             .fancy_log_handler
             .wrap_in_progress("solving", move || Solver.solve(solver_task))
@@ -298,30 +303,34 @@ pub async fn install_packages(
             }
         }
 
-        let mut installer = Installer::new()
-            .with_download_client(tool_configuration.client.get_client().clone())
-            .with_target_platform(target_platform)
-            .with_execute_link_scripts(true)
-            .with_package_cache(tool_configuration.package_cache.clone())
-            .with_installed_packages(installed_packages)
-            .with_max_concurrent_requests(tool_configuration.io_concurrency_limit.unwrap_or_else(
-                rattler_config::config::concurrency::default_max_concurrent_downloads,
-            ))
-            .with_reporter(
-                IndicatifReporter::builder()
-                    .with_multi_progress(
-                        tool_configuration
-                            .fancy_log_handler
-                            .multi_progress()
-                            .clone(),
-                    )
-                    .with_formatter(
-                        DefaultProgressFormatter::default().with_prefix(
-                            tool_configuration.fancy_log_handler.with_indent_levels(""),
+        let mut installer =
+            Installer::new()
+                .with_download_client(tool_configuration.client.get_client().clone())
+                .with_target_platform(target_platform)
+                .with_execute_link_scripts(true)
+                .with_package_cache(tool_configuration.package_cache.clone())
+                .with_installed_packages(installed_packages)
+                .with_max_concurrent_requests(
+                    tool_configuration
+                        .max_concurrent_downloads
+                        .or(tool_configuration.io_concurrency_limit)
+                        .unwrap_or_else(
+                            rattler_config::config::concurrency::default_max_concurrent_downloads,
                         ),
-                    )
-                    .finish(),
-            );
+                )
+                .with_reporter(
+                    IndicatifReporter::builder()
+                        .with_multi_progress(
+                            tool_configuration
+                                .fancy_log_handler
+                                .multi_progress()
+                                .clone(),
+                        )
+                        .with_formatter(DefaultProgressFormatter::default().with_prefix(
+                            tool_configuration.fancy_log_handler.with_indent_levels(""),
+                        ))
+                        .finish(),
+                );
 
         if let Some(io_concurrency_limit) = tool_configuration.io_concurrency_limit {
             installer = installer.with_io_concurrency_limit(io_concurrency_limit);

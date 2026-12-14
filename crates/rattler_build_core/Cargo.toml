@@ -124,6 +124,7 @@ rattler_package_streaming = { workspace = true, default-features = false }
 rattler_redaction = { workspace = true, default-features = false }
 rattler_repodata_gateway = { workspace = true, default-features = false, features = [
   "gateway",
+  "rattler_config",
 ] }
 rattler_s3 = { workspace = true, optional = true }
 rattler_shell = { workspace = true, default-features = false, features = [
