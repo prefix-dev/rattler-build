@@ -1,10 +1,13 @@
 import hashlib
+import http.server
 import json
 import os
 import platform
 import re
 import shutil
 import subprocess
+import threading
+import urllib.parse
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -2494,6 +2497,111 @@ def test_channel_sources_with_default_channels_config(
         "https://conda.anaconda.org/conda-forge/label/rust_dev",
         "https://conda.anaconda.org/conda-forge",
     ]
+
+
+@pytest.mark.parametrize(
+    "repodata_config, unwanted_suffixes",
+    [
+        ("", ()),
+        (
+            '[repodata-config]\ndisable-bzip2 = true\n[repodata-config."http://conda.invalid/channel"]\ndisable-zstd = true\ndisable-sharded = true\n',
+            (".zst", ".bz2"),
+        ),
+    ],
+)
+def test_proxy_and_repodata_config(
+    rattler_build: RattlerBuild,
+    tmp_path: Path,
+    repodata_config: str,
+    unwanted_suffixes: tuple[str, ...],
+):
+    # The channel host does not resolve, so the solve only succeeds when
+    # requests go through the configured proxy, which serves the channel.
+    # Only `noarch` exists; the platform subdir is missing, which is allowed.
+    noarch = tmp_path / "channel" / "noarch"
+    noarch.mkdir(parents=True)
+    package = "proxy-dep-1.0-0.tar.bz2"
+    record = {
+        "name": "proxy-dep",
+        "version": "1.0",
+        "build": "0",
+        "build_number": 0,
+        "depends": [],
+        "noarch": "generic",
+        "subdir": "noarch",
+    }
+    info = {"subdir": "noarch"}
+    (noarch / "repodata.json").write_text(
+        json.dumps({"info": info, "packages": {package: record}})
+    )
+    (noarch / "run_exports.json").write_text(
+        json.dumps({"info": info, "packages": {package: {"run_exports": {}}}})
+    )
+
+    requested = []
+
+    class ChannelProxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # A forward proxy receives the absolute URL as the request path.
+            url = urllib.parse.urlsplit(self.path)
+            requested.append(url.path)
+            file = noarch.parent / url.path.removeprefix("/channel/")
+            if url.netloc == "conda.invalid" and file.is_file():
+                data = file.read_bytes()
+                self.send_response(200)
+            else:
+                data = b""
+                self.send_response(404)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ChannelProxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    recipe = tmp_path / "recipe" / "recipe.yaml"
+    recipe.parent.mkdir()
+    recipe.write_text(
+        "package:\n  name: proxy-test\n  version: '1.0'\n"
+        "requirements:\n  host:\n    - proxy-dep\n"
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[proxy-config]\nhttp = "http://127.0.0.1:{server.server_port}"\n'
+        + repodata_config
+    )
+
+    try:
+        output = rattler_build(
+            *rattler_build.build_args(
+                recipe.parent,
+                tmp_path / "output",
+                custom_channels=["http://conda.invalid/channel"],
+                extra_args=[
+                    "--render-only",
+                    "--with-solve",
+                    "--config-file",
+                    str(config),
+                ],
+            ),
+            # A cached probe for compressed variants would skip the requests.
+            env={**os.environ, "RATTLER_CACHE_DIR": str(tmp_path / "cache")},
+        )
+    finally:
+        server.shutdown()
+
+    host = json.loads(output)[0]["finalized_dependencies"]["host"]["resolved"]
+    assert [dep["name"] for dep in host] == ["proxy-dep"]
+    repodata = [path for path in requested if "/repodata" in path]
+    assert any(path.endswith("/noarch/repodata.json") for path in repodata)
+    if unwanted_suffixes:
+        assert not [p for p in repodata if p.endswith(unwanted_suffixes)], repodata
+    else:
+        # Without configuration the compressed variants are tried first.
+        assert any(path.endswith(".zst") for path in repodata), repodata
 
 
 def _foo_channel(path: Path, version: str) -> str:

@@ -175,26 +175,26 @@ pub async fn debug_env_add(
     let channel_config = rattler_conda_types::ChannelConfig::default_with_root_dir(
         std::env::current_dir().into_diagnostic()?,
     );
-    let multichannels = config
-        .map(|config| config.multichannels.clone())
-        .unwrap_or_default();
-    let (channels, multichannels) =
-        rattler_build::types::resolve_channels(channel_specs, &multichannels, &channel_config)
-            .into_diagnostic()?;
-
-    // Build a minimal Configuration using the builder directly
-    let client = rattler_build::tool_configuration::reqwest_client_from_auth_storage(
-        opts.auth_file,
-        #[cfg(feature = "s3")]
-        Default::default(),
-        Default::default(),
+    let common = rattler_build::opt::CommonData::new(
         None,
+        false,
+        false,
+        opts.auth_file,
+        config.unwrap_or_default(),
+        None,
+        None,
+        true,
+        true,
+        true,
+    );
+    let (channels, multichannels) = rattler_build::types::resolve_channels(
+        channel_specs,
+        &common.multichannels,
+        &channel_config,
     )
     .into_diagnostic()?;
 
-    let mut builder = rattler_build::tool_configuration::Configuration::builder()
-        .with_reqwest_client(client)
-        .with_channel_priority(rattler_solve::ChannelPriority::Strict);
+    let mut builder = common.tool_config_builder()?;
 
     if let Some(handler) = log_handler {
         builder = builder.with_logging_output_handler(handler.clone());

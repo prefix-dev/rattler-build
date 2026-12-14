@@ -43,6 +43,21 @@ def test_insecure_ssl_success(
     assert "Failed to fetch" not in output
 
 
+def test_tls_no_verify_config(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
+    config = tmp_path / "config.toml"
+    config.write_text("tls-no-verify = true\n")
+
+    # succeeds without `--allow-insecure-host` because the configuration
+    # disables certificate verification for every host
+    rattler_build.build(
+        recipes / "ssl_test",
+        tmp_path / "output",
+        extra_args=["--config-file", str(config)],
+    )
+
+
 def test_specific_insecure_host(
     rattler_build: RattlerBuild, recipes: Path, tmp_path: Path, capfd
 ):

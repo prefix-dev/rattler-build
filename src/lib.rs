@@ -229,36 +229,23 @@ pub fn get_tool_config(
     build_data: &BuildData,
     fancy_log_handler: &Option<LoggingOutputHandler>,
 ) -> miette::Result<Configuration> {
-    let client = tool_configuration::reqwest_client_from_auth_storage(
-        build_data.common.auth_file.clone(),
-        #[cfg(feature = "s3")]
-        build_data.common.s3_config.clone(),
-        build_data.common.mirror_config.clone(),
-        build_data.common.allow_insecure_host.clone(),
-    )
-    .into_diagnostic()?;
-
-    let configuration_builder = Configuration::builder()
+    let configuration_builder = build_data
+        .common
+        .tool_config_builder()?
         .with_keep_build(build_data.keep_build)
         .with_runner(Arc::new(LocalRunner::new(build_data.env_isolation)))
         .with_compression_threads(build_data.compression_threads)
-        .with_reqwest_client(client)
         .with_test_strategy(build_data.test)
         .with_skip_existing(build_data.skip_existing)
         .with_continue_on_failure(build_data.continue_on_failure)
         .with_parallel_builds(build_data.parallel_builds)
         .with_noarch_build_platform(build_data.noarch_build_platform)
-        .with_channel_priority(build_data.common.channel_priority)
-        .with_allow_insecure_host(build_data.common.allow_insecure_host.clone())
         .with_error_prefix_in_binary(build_data.error_prefix_in_binary)
         .with_allow_symlinks_on_windows(build_data.allow_symlinks_on_windows)
         .with_error_overlapping_files(build_data.error_overlapping_files)
         .with_error_unused_staging_files(build_data.error_unused_staging_files)
         .with_allow_absolute_license_paths(build_data.allow_absolute_license_paths)
-        .with_io_concurrency_limit(Some(build_data.io_concurrency_limit))
-        .with_zstd_repodata_enabled(build_data.common.use_zstd)
-        .with_bz2_repodata_enabled(build_data.common.use_bz2)
-        .with_sharded_repodata_enabled(build_data.common.use_sharded);
+        .with_io_concurrency_limit(Some(build_data.io_concurrency_limit));
 
     let configuration_builder = if let Some(fancy_log_handler) = fancy_log_handler {
         configuration_builder.with_logging_output_handler(fancy_log_handler.clone())
@@ -950,7 +937,7 @@ pub async fn run_test(
     )?;
     let package_file = canonicalize(test_data.package_file).into_diagnostic()?;
 
-    let mut tool_config_builder = Configuration::builder();
+    let mut tool_config_builder = test_data.common.tool_config_builder()?;
 
     // Determine virtual packages of the system. These packages define the
     // capabilities of the system. Some packages depend on these virtual
@@ -972,17 +959,6 @@ pub async fn run_test(
     let tool_config = tool_config_builder
         .with_keep_build(true)
         .with_compression_threads(test_data.compression_threads)
-        .with_reqwest_client(
-            tool_configuration::reqwest_client_from_auth_storage(
-                test_data.common.auth_file,
-                #[cfg(feature = "s3")]
-                test_data.common.s3_config,
-                test_data.common.mirror_config,
-                test_data.common.allow_insecure_host.clone(),
-            )
-            .into_diagnostic()?,
-        )
-        .with_channel_priority(test_data.common.channel_priority)
         .finish();
 
     let channels =
@@ -1060,14 +1036,14 @@ pub async fn rebuild_package_core(
     rebuild_data: RebuildData,
     fancy_log_handler: LoggingOutputHandler,
 ) -> miette::Result<RebuildOutput> {
-    let reqwest_client = tool_configuration::reqwest_client_from_auth_storage(
-        rebuild_data.common.auth_file,
-        #[cfg(feature = "s3")]
-        rebuild_data.common.s3_config.clone(),
-        rebuild_data.common.mirror_config.clone(),
-        rebuild_data.common.allow_insecure_host.clone(),
-    )
-    .into_diagnostic()?;
+    let tool_config = rebuild_data
+        .common
+        .tool_config_builder()?
+        .with_logging_output_handler(fancy_log_handler)
+        .with_keep_build(true)
+        .with_compression_threads(rebuild_data.compression_threads)
+        .with_test_strategy(rebuild_data.test)
+        .finish();
 
     // Check if the input is a URL or local path
     let (_temp_dir_guard, package_path) = match rebuild_data.package_file {
@@ -1075,7 +1051,8 @@ pub async fn rebuild_package_core(
             // Download the package to a temporary location
             tracing::info!("Downloading package from {}", url);
 
-            let response = reqwest_client
+            let response = tool_config
+                .client
                 .get_client()
                 .client()
                 .get(url.as_str())
@@ -1156,14 +1133,6 @@ pub async fn rebuild_package_core(
 
     fs::create_dir_all(&temp_output_path).into_diagnostic()?;
     output.build_configuration.directories.output_dir = temp_output_path.clone();
-
-    let tool_config = Configuration::builder()
-        .with_logging_output_handler(fancy_log_handler)
-        .with_keep_build(true)
-        .with_compression_threads(rebuild_data.compression_threads)
-        .with_reqwest_client(reqwest_client)
-        .with_test_strategy(rebuild_data.test)
-        .finish();
 
     output
         .build_configuration

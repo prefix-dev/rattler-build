@@ -94,6 +94,94 @@ You can also add a compression level to the package format, e.g. `tar-bz2:<numbe
 package-format = "conda:22"
 ```
 
+## Package cache
+
+Rattler-Build extracts the packages it installs into a package cache, by default `pkgs` in the rattler cache directory (`$RATTLER_CACHE_DIR`, or `~/.cache/rattler/cache` on Linux).
+The `package-cache` section adds cache layers that Rattler-Build searches, in order, before that default cache, for example a read-only cache on a shared file system:
+
+```toml title="config.toml"
+[package-cache]
+validation = "fast"
+
+# A shared cache, for example on CVMFS or NFS, that is never written to.
+[[package-cache.layers]]
+path = "/cvmfs/software/conda-pkgs"
+writable = false
+
+# A team cache that only serves and stores a subset of packages.
+[[package-cache.layers]]
+path = "/shared/team/pkgs"
+include = ["pytorch", "cuda-toolkit"]
+exclude = ["pytorch *cpu*"]
+validation = "full"
+```
+
+Each layer takes these keys:
+
+- `path`: the absolute root directory of the layer.
+- `writable`: `false` never writes to the layer, and `true` reports an error when a write fails. By default, Rattler-Build writes a missing package to the first matching layer and moves on to the next one if that layer is read-only or denies the write.
+- `include` and `exclude`: match specs that limit which packages the layer serves and stores. An empty `include` means every package, and `exclude` takes precedence over `include`.
+- `validation`: overrides the section's `validation` for this layer.
+
+`validation` sets how thoroughly a cached package is checked before it is used: `skip` only checks that the package's metadata exists (the default), `fast` also checks that all its files exist, and `full` also checks their hashes.
+It applies to the default cache too.
+
+The layers apply to builds, tests, rebuilds, publishing, and `rattler-build debug`.
+When testing a package, Rattler-Build extracts the package under test into a temporary cache, never into a configured layer.
+A later configuration file that sets `layers` replaces the list from earlier files, and `layers = []` clears it.
+
+## Network settings
+
+Rattler-Build uses the same network settings as pixi for every download: repodata, packages, and recipe sources.
+
+```toml title="config.toml"
+# Skip TLS certificate verification for every host. To skip it only for some
+# hosts, pass `--allow-insecure-host` instead.
+tls-no-verify = false
+
+# `system` (the default) trusts the operating system's certificate store,
+# `webpki` only the bundled Mozilla root certificates. `SSL_CERT_FILE` and
+# `SSL_CERT_DIR` take precedence over `webpki`.
+tls-root-certs = "system"
+
+# A credentials file used in addition to the default credential stores.
+# `--auth-file` takes precedence.
+authentication-override-file = "/path/to/credentials.json"
+
+[proxy-config]
+https = "http://proxy.example.com:8080"
+http = "http://proxy.example.com:8080"
+non-proxy-hosts = [".cn", "localhost", "[::1]"]
+```
+
+Without `proxy-config`, Rattler-Build still honors the `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY` environment variables.
+
+## Repodata
+
+The `repodata-config` section turns off repodata variants, either for all channels or for channels whose URL starts with the given prefix:
+
+```toml title="config.toml"
+[repodata-config]
+disable-bzip2 = true
+
+[repodata-config."https://prefix.dev/my-channel"]
+disable-zstd = true
+disable-sharded = true
+```
+
+A variant disabled through the `RATTLER_ZSTD`, `RATTLER_BZ2`, or `RATTLER_SHARDED` environment variables stays disabled for every channel.
+
+## Concurrency
+
+```toml title="config.toml"
+[concurrency]
+# The maximum number of concurrent HTTP requests. Without it, requests are
+# limited by `--io-concurrency-limit`, which defaults to 8 times the number of CPUs.
+downloads = 16
+# How many environments are solved at the same time. Defaults to the number of CPUs.
+solves = 4
+```
+
 ## Mirror configuration
 
 By specifying the `mirrors` section, you can instruct Rattler-Build to use mirrors when building.
