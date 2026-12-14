@@ -13,7 +13,7 @@ rattler-build test [OPTIONS] --package-file <PACKAGE_FILE>
 
 ## Options
 - <a id="arg---channel" href="#arg---channel">`--channel (-c) <CHANNELS>`</a>
-:  Channels to use when testing
+:  Channels to use when testing. A multichannel can be given by its name in the `multichannels` configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels share one priority tier when solving
 <br>May be provided more than once.
 - <a id="arg---package-file" href="#arg---package-file">`--package-file (-p) <PACKAGE_FILE>`</a>
 :  The package file or extracted package directory to test

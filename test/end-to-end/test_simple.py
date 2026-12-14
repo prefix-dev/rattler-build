@@ -2496,6 +2496,71 @@ def test_channel_sources_with_default_channels_config(
     ]
 
 
+def _foo_channel(path: Path, version: str) -> str:
+    """A local channel with a single noarch package `foo` at `version`."""
+    noarch = path / "noarch"
+    noarch.mkdir(parents=True)
+    (noarch / "repodata.json").write_text(
+        json.dumps(
+            {
+                "info": {"subdir": "noarch"},
+                "packages": {},
+                "packages.conda": {
+                    f"foo-{version}-0.conda": {
+                        "name": "foo",
+                        "version": version,
+                        "build": "0",
+                        "build_number": 0,
+                        "depends": [],
+                        "subdir": "noarch",
+                        # Known run exports spare downloading the package.
+                        "run_exports": {},
+                    }
+                },
+                "repodata_version": 1,
+            }
+        )
+    )
+    return path.as_uri()
+
+
+def test_multichannels(rattler_build: RattlerBuild, tmp_path: Path):
+    # With strict channel priority, `foo` comes from the first channel that has
+    # it, unless both channels belong to one multichannel and share a tier.
+    first = _foo_channel(tmp_path / "first", "1")
+    second = _foo_channel(tmp_path / "second", "2")
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    (recipe / "recipe.yaml").write_text(
+        "package:\n  name: multichannel-test\n  version: 0.1.0\n"
+        "build:\n  noarch: generic\n"
+        "requirements:\n  host:\n    - foo\n"
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(f'[multichannels]\ngrouped = ["{first}", "{second}"]\n')
+
+    def solved_foo(*channels: str) -> tuple[str, list]:
+        output = rattler_build.render(
+            recipe,
+            tmp_path / "output",
+            with_solve=True,
+            custom_channels=list(channels),
+            extra_args=["--config-file", str(config)],
+        )[0]
+        [foo] = output["finalized_dependencies"]["host"]["resolved"]
+        return foo["version"], output["build_configuration"].get("multichannels", [])
+
+    grouped = [
+        {"name": "grouped", "channels": [first, second]},
+    ]
+    # A name defined in the configuration
+    assert solved_foo("grouped") == ("2", grouped)
+    # An inline multichannel
+    assert solved_foo(f"grouped={first},{second}") == ("2", grouped)
+    # The same channels without a multichannel
+    assert solved_foo(first, second) == ("1", [])
+
+
 def test_relative_file_loading(
     rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
 ):

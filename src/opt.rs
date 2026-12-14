@@ -8,7 +8,8 @@ use clap_complete_nushell::Nushell;
 use clap_verbosity_flag::{InfoLevel, Verbosity};
 use rattler_build_script::{SandboxArguments, SandboxConfiguration};
 use rattler_conda_types::{
-    NamedChannelOrUrl, Subdir, compression_level::CompressionLevel, package::CondaArchiveType,
+    ChannelSpecifier, MultiChannels, NamedChannelOrUrl, Subdir,
+    compression_level::CompressionLevel, package::CondaArchiveType,
 };
 use rattler_config::config::build::PackageFormatAndCompression;
 use rattler_networking::mirror_middleware;
@@ -191,9 +192,12 @@ pub struct DebugSetupOpts {
     #[arg(long)]
     pub build_platform: Option<Subdir>,
 
-    /// Channels to use when building
+    /// Channels to use when building.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// Name of the specific output to debug (only required when a recipe has
     /// multiple outputs)
@@ -269,9 +273,12 @@ pub struct DebugEnvAddOpts {
     #[arg(required = true)]
     pub specs: Vec<String>,
 
-    /// Channels to search for packages in
+    /// Channels to search for packages in.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// Work directory to use (reads from last build in rattler-build-log.txt if not specified)
     #[arg(long)]
@@ -475,6 +482,9 @@ pub struct CommonData {
     pub use_bz2: bool,
     pub use_sharded: bool,
     pub exclude_newer: Option<rattler_config::config::exclude_newer::ExcludeNewerConfig>,
+    /// The multichannel definitions of the configuration, which channel names
+    /// are resolved against.
+    pub multichannels: MultiChannels,
 }
 
 impl CommonData {
@@ -538,6 +548,7 @@ impl CommonData {
             use_bz2,
             use_sharded,
             exclude_newer: config.exclude_newer.clone(),
+            multichannels: config.multichannels.clone(),
         }
     }
 
@@ -619,8 +630,11 @@ pub struct BuildOpts {
     pub host_platform: Option<Subdir>,
 
     /// Add a channel to search for dependencies in.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// Variant configuration files for the build.
     #[arg(short = 'm', long)]
@@ -904,6 +918,7 @@ impl PublishData {
         let to_channel = rattler_build_core::publish::resolve_channel_for_repodata(&opts.to);
 
         // Add the to channel as the first channel (highest priority)
+        let to_channel = ChannelSpecifier::Channel(to_channel);
         let channels = if let Some(mut channels) = build_opts.channels.take() {
             channels.insert(0, to_channel);
             Some(channels)
@@ -935,7 +950,7 @@ pub struct BuildData {
     pub build_platform: Subdir,
     pub target_platform: Subdir,
     pub host_platform: Subdir,
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
     /// Whether `channels` was filled from the configuration file's
     /// `default-channels` rather than passed explicitly. Config channels are a
     /// fallback, so they lose against `channel_sources` from a variant config
@@ -981,7 +996,7 @@ impl BuildData {
         build_platform: Option<Subdir>,
         target_platform: Option<Subdir>,
         host_platform: Option<Subdir>,
-        channels: Option<Vec<NamedChannelOrUrl>>,
+        channels: Option<Vec<ChannelSpecifier>>,
         variant_config: Option<Vec<PathBuf>>,
         variant_overrides: HashMap<String, Vec<String>>,
         ignore_recipe_variants: bool,
@@ -1074,9 +1089,12 @@ impl BuildData {
             opts.target_platform, // todo: read this from config as well
             opts.host_platform,
             opts.channels.or_else(|| {
-                config
-                    .as_ref()
-                    .and_then(|config| config.default_channels.clone())
+                config.as_ref().and_then(|config| {
+                    config
+                        .default_channels
+                        .clone()
+                        .map(|channels| channels.into_iter().map(Into::into).collect())
+                })
             }),
             opts.variant_config,
             opts.variant_overrides.into_iter().collect(),
@@ -1173,9 +1191,12 @@ fn parse_datetime(s: &str) -> Result<jiff::Timestamp, String> {
 /// Test options.
 #[derive(Parser)]
 pub struct TestOpts {
-    /// Channels to use when testing
+    /// Channels to use when testing.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// The package file or extracted package directory to test
     #[arg(short, long)]
@@ -1197,7 +1218,7 @@ pub struct TestOpts {
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub struct TestData {
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
     pub package_file: PathBuf,
     pub compression_threads: Option<u32>,
     pub common: CommonData,
@@ -1221,7 +1242,7 @@ impl TestData {
     /// Create a new instance of `TestData`
     pub fn new(
         package_file: PathBuf,
-        channels: Option<Vec<NamedChannelOrUrl>>,
+        channels: Option<Vec<ChannelSpecifier>>,
         compression_threads: Option<u32>,
         test_index: Option<usize>,
         common: CommonData,
@@ -1322,7 +1343,7 @@ pub struct DebugData {
     /// Host platform for runtime dependencies
     pub host_platform: Subdir,
     /// List of channels to search for dependencies
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
     /// Common configuration options
     pub common: CommonData,
     /// Name of the specific output to debug (if recipe has multiple outputs)

@@ -423,6 +423,14 @@ fn write_recipe_folder(
         .map(clean_url)
         .map(|url| ChannelUrl::from(url.parse::<url::Url>().expect("url is valid")))
         .collect();
+    for multi_channel in &mut output_clean.build_configuration.multichannels {
+        multi_channel.channels = multi_channel
+            .channels
+            .iter()
+            .map(clean_url)
+            .map(|url| ChannelUrl::from(url.parse::<url::Url>().expect("url is valid")))
+            .collect();
+    }
 
     // Write out the "rendered" recipe as well (the recipe with all the variables
     // replaced with their values)

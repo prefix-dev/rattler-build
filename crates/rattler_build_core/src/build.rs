@@ -131,8 +131,11 @@ pub async fn skip_existing(
         all_channels
     };
 
+    // Grouping channels into multichannels does not change which packages
+    // exist, so the channels are queried individually.
     let existing = load_repodatas(
         &channels,
+        &[],
         first_output.host_platform().platform,
         &match_specs,
         tool_configuration,

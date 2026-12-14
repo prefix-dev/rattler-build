@@ -46,7 +46,8 @@ use rattler_cache::package_cache::PackageCacheLayer;
 
 use crate::{
     env_vars, metadata::PlatformWithVirtualPackages, render::solver::create_environment,
-    source::copy_dir::CopyDir, tool_configuration, utils::remove_dir_all_force,
+    source::copy_dir::CopyDir, tool_configuration, types::MultiChannelUrls,
+    utils::remove_dir_all_force,
 };
 
 /// Builds a `MatchSpec` that exactly matches the just-built artifact from its
@@ -335,6 +336,9 @@ pub struct TestConfiguration {
     /// The channels to use for the test – do not forget to add the local build
     /// outputs channel if desired
     pub channels: Vec<ChannelUrl>,
+    /// The multichannels among `channels`, whose channels share one priority
+    /// tier when solving
+    pub multichannels: Vec<MultiChannelUrls>,
     /// The channel priority that is used to resolve dependencies
     pub channel_priority: ChannelPriority,
     /// The solve strategy to use when resolving dependencies
@@ -665,6 +669,7 @@ pub async fn run_test(
             &host_platform,
             &prefix,
             &config.channels,
+            &config.multichannels,
             &config.tool_configuration,
             config.channel_priority,
             config.solve_strategy,
@@ -885,6 +890,7 @@ async fn run_python_test_inner(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
+        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -985,6 +991,7 @@ async fn run_perl_test(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
+        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1062,6 +1069,7 @@ async fn run_commands_test(
             &config.current_platform,
             &build_prefix,
             &config.channels,
+            &config.multichannels,
             &config.tool_configuration,
             config.channel_priority,
             config.solve_strategy,
@@ -1093,6 +1101,7 @@ async fn run_commands_test(
         platform,
         &run_prefix,
         &config.channels,
+        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1180,6 +1189,7 @@ async fn run_downstream_test(
         &config.current_platform,
         prefix,
         &config.channels,
+        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1274,6 +1284,7 @@ async fn run_r_test(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
+        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1350,6 +1361,7 @@ async fn run_ruby_test(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
+        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1446,6 +1458,7 @@ mod tests {
             keep_test_prefix: false,
             test_index: None,
             channels: Vec::new(),
+            multichannels: Vec::new(),
             channel_priority: ChannelPriority::Strict,
             solve_strategy: SolveStrategy::Highest,
             tool_configuration: tool_configuration::Configuration::builder()
@@ -1757,6 +1770,7 @@ mod tests {
             channels: vec![ChannelUrl::from(
                 url::Url::from_directory_path(channel_dir.path()).unwrap(),
             )],
+            multichannels: Vec::new(),
             channel_priority: ChannelPriority::Strict,
             solve_strategy: SolveStrategy::Highest,
             tool_configuration: tool_configuration::Configuration::builder()
