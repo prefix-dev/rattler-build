@@ -1,6 +1,6 @@
 //! Debug command implementations: shell, host-add, build-add.
 
-use std::{path::PathBuf, str::FromStr};
+use std::path::PathBuf;
 
 use miette::IntoDiagnostic;
 use rattler_build::{
@@ -165,25 +165,16 @@ pub async fn debug_env_add(
         ));
     }
 
-    // Resolve channels
-    let channels: Vec<rattler_conda_types::ChannelUrl> = {
-        let channel_strs = opts.channels.unwrap_or_else(|| {
-            vec![rattler_conda_types::NamedChannelOrUrl::from_str("conda-forge").unwrap()]
-        });
-        let channel_config = rattler_conda_types::ChannelConfig::default_with_root_dir(
-            std::env::current_dir().into_diagnostic()?,
-        );
-        channel_strs
-            .iter()
-            .map(|c| {
-                c.clone()
-                    .into_channel(&channel_config)
-                    .expect("invalid channel")
-                    .base_url
-            })
-            .collect()
-    };
-
+    // Resolve channels, with names that match a multichannel of the
+    // configuration referring to all of its channels.
+    let channel_specs = opts.channels.unwrap_or_else(|| {
+        vec![rattler_conda_types::ChannelSpecifier::Channel(
+            rattler_conda_types::NamedChannelOrUrl::Name("conda-forge".to_string()),
+        )]
+    });
+    let channel_config = rattler_conda_types::ChannelConfig::default_with_root_dir(
+        std::env::current_dir().into_diagnostic()?,
+    );
     let common = rattler_build::opt::CommonData::new(
         None,
         false,
@@ -196,6 +187,13 @@ pub async fn debug_env_add(
         true,
         true,
     );
+    let (channels, multichannels) = rattler_build::types::resolve_channels(
+        channel_specs,
+        &common.multichannels,
+        &channel_config,
+    )
+    .into_diagnostic()?;
+
     let mut builder = common.tool_config_builder()?;
 
     if let Some(handler) = log_handler {
@@ -209,6 +207,7 @@ pub async fn debug_env_add(
         &target_prefix,
         &opts.specs,
         &channels,
+        &multichannels,
         &tool_config,
         None,
     )

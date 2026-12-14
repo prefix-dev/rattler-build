@@ -16,7 +16,7 @@ use rattler_build_recipe::stage1::tests::{
     PythonTest, PythonVersion, RTest, RubyTest, TestType,
 };
 use rattler_conda_types::{
-    NamedChannelOrUrl,
+    ChannelSpecifier,
     package::{
         CondaArchiveIdentifier, CondaArchiveType, IndexJson, PackageFile, PathsEntry, PathsJson,
     },
@@ -533,7 +533,7 @@ impl PyPackage {
                 channel
                     .iter()
                     .map(|c| {
-                        NamedChannelOrUrl::from_str(c)
+                        ChannelSpecifier::from_str(c)
                             .map_err(|e| RattlerBuildError::ChannelPriority(e.to_string()))
                             .map_err(|e| e.into())
                     })
