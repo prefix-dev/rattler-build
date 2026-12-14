@@ -1740,46 +1740,70 @@ mod tests {
         )
         .unwrap();
 
-        let test_dir = tempfile::tempdir().unwrap();
-        let cache_dir = tempfile::tempdir().unwrap();
-        let pkgs_cache_dir = cache_dir.path().join(rattler_cache::PACKAGE_CACHE_DIR);
+        // A configured layer that serves the dependency and, by its filter,
+        // also the package under test, which must still stay out of it.
+        let layer_dir = tempfile::tempdir().unwrap();
+        let (with_layer, _) = rattler_config::config::ConfigBase::<
+            rattler_config::config::NoExtension,
+        >::from_toml_str(&format!(
+            "[[package-cache.layers]]\npath = {:?}\ninclude = [\"cached-test-dep\", \"tested-pkg\"]",
+            layer_dir.path()
+        ))
+        .unwrap();
 
-        let config = TestConfiguration {
-            test_prefix: test_dir.path().join("test"),
-            target_platform: None,
-            host_platform: None,
-            current_platform: PlatformWithVirtualPackages {
-                platform,
-                virtual_packages: Vec::new(),
-            },
-            keep_test_prefix: false,
-            test_index: None,
-            channels: vec![ChannelUrl::from(
-                url::Url::from_directory_path(channel_dir.path()).unwrap(),
-            )],
-            channel_priority: ChannelPriority::Strict,
-            solve_strategy: SolveStrategy::Highest,
-            tool_configuration: tool_configuration::Configuration::builder()
-                .with_cache_dir(cache_dir.path().to_path_buf())
-                .finish(),
-            output_dir: test_dir.path().to_path_buf(),
-            exclude_newer: None,
-            env_isolation: EnvironmentIsolation::default(),
-        };
+        for package_cache_config in [Default::default(), with_layer.common.package_cache] {
+            let configured_layer = package_cache_config.layers.is_some();
+            let test_dir = tempfile::tempdir().unwrap();
+            let cache_dir = tempfile::tempdir().unwrap();
+            let pkgs_cache_dir = cache_dir.path().join(rattler_cache::PACKAGE_CACHE_DIR);
 
-        run_test(package.path(), &config, None).await.unwrap();
+            let config = TestConfiguration {
+                test_prefix: test_dir.path().join("test"),
+                target_platform: None,
+                host_platform: None,
+                current_platform: PlatformWithVirtualPackages {
+                    platform,
+                    virtual_packages: Vec::new(),
+                },
+                keep_test_prefix: false,
+                test_index: None,
+                channels: vec![ChannelUrl::from(
+                    url::Url::from_directory_path(channel_dir.path()).unwrap(),
+                )],
+                channel_priority: ChannelPriority::Strict,
+                solve_strategy: SolveStrategy::Highest,
+                tool_configuration: tool_configuration::Configuration::builder()
+                    .with_cache_dir(cache_dir.path().to_path_buf())
+                    .with_package_cache_config(package_cache_config)
+                    .finish(),
+                output_dir: test_dir.path().to_path_buf(),
+                exclude_newer: None,
+                env_isolation: EnvironmentIsolation::default(),
+            };
 
-        // The test dependency must be persisted in the configured package cache.
-        assert!(
-            pkgs_cache_dir
-                .join("cached-test-dep-1.0-0/info/index.json")
-                .exists(),
-            "expected test dependency to be cached in persistent package cache"
-        );
-        // The package under test must stay isolated in the temporary cache layer.
-        assert!(
-            !pkgs_cache_dir.join("tested-pkg-1.0-0").exists(),
-            "expected tested package to not be written to persistent package cache"
-        );
+            run_test(package.path(), &config, None).await.unwrap();
+
+            // The test dependency must be persisted in the first matching
+            // layer: the configured one if present, else the default cache.
+            let dep = "cached-test-dep-1.0-0/info/index.json";
+            assert_eq!(
+                layer_dir.path().join(dep).exists(),
+                configured_layer,
+                "configured layer: {configured_layer}"
+            );
+            assert_eq!(
+                pkgs_cache_dir.join(dep).exists(),
+                !configured_layer,
+                "configured layer: {configured_layer}"
+            );
+            // The package under test must stay isolated in the temporary cache layer.
+            for dir in [layer_dir.path(), pkgs_cache_dir.as_path()] {
+                assert!(
+                    !dir.join("tested-pkg-1.0-0").exists(),
+                    "expected tested package to not be written to {}",
+                    dir.display()
+                );
+            }
+        }
     }
 }

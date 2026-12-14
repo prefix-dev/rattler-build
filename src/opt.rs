@@ -475,6 +475,7 @@ pub struct CommonData {
     pub use_bz2: bool,
     pub use_sharded: bool,
     pub exclude_newer: Option<rattler_config::config::exclude_newer::ExcludeNewerConfig>,
+    pub package_cache: rattler_config::config::package_cache::PackageCacheConfig,
 }
 
 impl CommonData {
@@ -538,6 +539,7 @@ impl CommonData {
             use_bz2,
             use_sharded,
             exclude_newer: config.exclude_newer.clone(),
+            package_cache: config.package_cache.clone(),
         }
     }
 

@@ -14,6 +14,7 @@ use clap::ValueEnum;
 use rattler::package_cache::PackageCache;
 use rattler_build_script::runner::{LocalRunner, Runner};
 use rattler_conda_types::{ChannelConfig, Subdir};
+use rattler_config::config::package_cache::PackageCacheConfig;
 #[cfg(feature = "s3")]
 use rattler_networking::s3_middleware;
 use rattler_networking::{
@@ -320,6 +321,7 @@ pub struct ConfigurationBuilder {
     allow_symlinks_on_windows: bool,
     allow_absolute_license_paths: bool,
     environments_externally_managed: bool,
+    package_cache_config: PackageCacheConfig,
 }
 
 impl Configuration {
@@ -358,6 +360,7 @@ impl ConfigurationBuilder {
             allow_symlinks_on_windows: false,
             allow_absolute_license_paths: false,
             environments_externally_managed: false,
+            package_cache_config: PackageCacheConfig::default(),
         }
     }
 
@@ -577,13 +580,25 @@ impl ConfigurationBuilder {
         }
     }
 
+    /// Set the `package-cache` section of the configuration. Its layers are
+    /// searched, in order, before the package cache in the cache directory.
+    pub fn with_package_cache_config(self, package_cache_config: PackageCacheConfig) -> Self {
+        Self {
+            package_cache_config,
+            ..self
+        }
+    }
+
     /// Construct a [`Configuration`] from the builder.
     pub fn finish(self) -> Configuration {
         let cache_dir = self.cache_dir.unwrap_or_else(|| {
             rattler_cache::default_cache_dir().expect("failed to determine default cache directory")
         });
         let client = self.client.unwrap_or_default();
-        let package_cache = PackageCache::new(cache_dir.join(rattler_cache::PACKAGE_CACHE_DIR));
+        let package_cache = PackageCache::from_package_cache_config(
+            &self.package_cache_config,
+            cache_dir.join(rattler_cache::PACKAGE_CACHE_DIR),
+        );
         let channel_config = self.channel_config.unwrap_or_else(|| {
             ChannelConfig::default_with_root_dir(
                 std::env::current_dir().unwrap_or_else(|_err| PathBuf::from("/")),

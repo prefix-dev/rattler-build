@@ -256,7 +256,8 @@ pub fn get_tool_config(
         .with_io_concurrency_limit(Some(build_data.io_concurrency_limit))
         .with_zstd_repodata_enabled(build_data.common.use_zstd)
         .with_bz2_repodata_enabled(build_data.common.use_bz2)
-        .with_sharded_repodata_enabled(build_data.common.use_sharded);
+        .with_sharded_repodata_enabled(build_data.common.use_sharded)
+        .with_package_cache_config(build_data.common.package_cache.clone());
 
     let configuration_builder = if let Some(fancy_log_handler) = fancy_log_handler {
         configuration_builder.with_logging_output_handler(fancy_log_handler.clone())
@@ -972,6 +973,7 @@ pub async fn run_test(
             .into_diagnostic()?,
         )
         .with_channel_priority(test_data.common.channel_priority)
+        .with_package_cache_config(test_data.common.package_cache)
         .finish();
 
     let channels = test_data
@@ -1147,6 +1149,7 @@ pub async fn rebuild_package_core(
         .with_compression_threads(rebuild_data.compression_threads)
         .with_reqwest_client(reqwest_client)
         .with_test_strategy(rebuild_data.test)
+        .with_package_cache_config(rebuild_data.common.package_cache.clone())
         .finish();
 
     output

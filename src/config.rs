@@ -197,4 +197,37 @@ mod tests {
         let config = Config::load_from_files([&path]).unwrap();
         assert_eq!(config.extensions, RattlerBuildConfig::default());
     }
+
+    #[test]
+    fn package_cache_layers_reach_the_tool_configuration() {
+        use crate::opt::{BuildData, BuildOpts};
+        use clap::Parser;
+
+        let (config, unused) = Config::from_toml_str(
+            r#"
+[[package-cache.layers]]
+path = "/shared/pkgs"
+writable = false
+
+[[package-cache.layers]]
+path = "/team/pkgs"
+include = ["pytorch"]
+"#,
+        )
+        .unwrap();
+        assert!(unused.is_empty(), "{unused:?}");
+        let opts = BuildOpts::try_parse_from(["build"]).unwrap();
+        let data = BuildData::from_opts_and_config(opts, Some(config));
+        let tool_config = crate::get_tool_config(&data, &None).unwrap();
+
+        let [shared, team, default] = tool_config.package_cache.layers() else {
+            panic!("expected the two configured layers and the default cache");
+        };
+        assert_eq!(shared.path(), std::path::Path::new("/shared/pkgs"));
+        assert!(shared.is_readonly());
+        assert_eq!(team.path(), std::path::Path::new("/team/pkgs"));
+        assert_eq!(team.filter().includes().len(), 1);
+        assert!(default.path().ends_with("pkgs"));
+        assert!(!default.is_readonly());
+    }
 }

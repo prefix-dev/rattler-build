@@ -137,7 +137,7 @@ pub fn debug_create_patch(opts: CreatePatchOpts) -> miette::Result<()> {
 pub async fn debug_env_add(
     env_name: &str,
     opts: DebugEnvAddOpts,
-    _config: Option<Config>,
+    config: Option<Config>,
     log_handler: &Option<LoggingOutputHandler>,
 ) -> miette::Result<()> {
     let (_work_dir, directories_json) =
@@ -196,7 +196,8 @@ pub async fn debug_env_add(
 
     let mut builder = rattler_build::tool_configuration::Configuration::builder()
         .with_reqwest_client(client)
-        .with_channel_priority(rattler_solve::ChannelPriority::Strict);
+        .with_channel_priority(rattler_solve::ChannelPriority::Strict)
+        .with_package_cache_config(config.map(|c| c.common.package_cache).unwrap_or_default());
 
     if let Some(handler) = log_handler {
         builder = builder.with_logging_output_handler(handler.clone());
