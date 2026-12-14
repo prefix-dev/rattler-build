@@ -4475,6 +4475,7 @@ looks like:</p>
 <p>You can specify the channels when building by adjusting <code>channel_sources</code> in your variant file:</p>
 <div class="language-yaml highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nt">channel_sources</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">conda-forge/label/rust_dev,conda-forge</span>
 </span></code></pre></div>
+<p>A name that matches a <a href="../config/#multichannels">multichannel</a> of the configuration refers to all of its channels.</p>
 <h2 id="prioritizing-variants">Prioritizing variants<a class="headerlink" href="#prioritizing-variants" title="Permanent link">#</a></h2>
 <p>You might produce multiple variants for a package, but want to define a <em>priority</em> for a given variant.
 The variant with the highest priority would be the default package that is selected by the resolver.</p>
