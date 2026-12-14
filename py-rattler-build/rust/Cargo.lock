@@ -4955,6 +4955,7 @@ dependencies = [
  "rattler_networking",
  "reqwest",
  "url",
+ "webpki-root-certs",
 ]
 
 [[package]]
@@ -5172,6 +5173,7 @@ dependencies = [
  "itertools 0.15.0",
  "parking_lot 0.13.0",
  "rattler_conda_types",
+ "rattler_config",
  "rattler_digest",
  "rattler_networking",
  "rattler_package_streaming",
@@ -5552,6 +5554,7 @@ dependencies = [
  "pin-project-lite",
  "rattler_cache",
  "rattler_conda_types",
+ "rattler_config",
  "rattler_digest",
  "rattler_networking",
  "rattler_package_streaming",
