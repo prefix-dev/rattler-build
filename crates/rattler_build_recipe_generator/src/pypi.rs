@@ -890,9 +890,10 @@ fn template_ref(ref_constraint: Option<String>, version: &str) -> Option<String>
                 return format!("{prefix}${{{{ version }}}}");
             }
             if let Some(prefix) = prefix.strip_suffix('v')
-                && prefix.ends_with('/') {
-                    return format!("{prefix}v${{{{ version }}}}");
-                }
+                && prefix.ends_with('/')
+            {
+                return format!("{prefix}v${{{{ version }}}}");
+            }
         }
         git_ref
     })
