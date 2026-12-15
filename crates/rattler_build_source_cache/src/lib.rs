@@ -12,6 +12,9 @@ pub mod lock;
 mod sigstore;
 pub mod source;
 
+#[cfg(feature = "sigstore")]
+pub use sigstore::{DiscoveredPublisher, PublisherProvider, discover_pypi_publishers};
+
 pub use builder::SourceCacheBuilder;
 pub use cache::{SourceCache, SourceResult};
 pub use error::CacheError;

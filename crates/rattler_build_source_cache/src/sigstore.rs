@@ -34,6 +34,12 @@ const GITHUB_RELEASE_IDENTITY: &str = "https://dotcom.releases.github.com";
 /// Predicate type prefix for in-toto release attestations.
 const RELEASE_PREDICATE_PREFIX: &str = "https://in-toto.io/attestation/release/";
 
+/// OIDC issuer of GitHub Actions, used by GitHub-hosted publishers.
+const GITHUB_ACTIONS_ISSUER: &str = "https://token.actions.githubusercontent.com";
+
+/// OIDC issuer of GitLab CI, used by GitLab-hosted publishers.
+const GITLAB_ISSUER: &str = "https://gitlab.com";
+
 /// Where an attestation came from. This determines the Sigstore trust domain
 /// and how publisher identities are matched, and is derived from the URL we
 /// requested — never from the shape of the (untrusted) response.
@@ -598,6 +604,115 @@ fn json_id(value: &serde_json::Value, key: &str) -> Option<String> {
     }
 }
 
+/// The forge that hosts a signing identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublisherProvider {
+    GitHub,
+    GitLab,
+}
+
+impl PublisherProvider {
+    /// The provider name as used in recipe publisher strings.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GitHub => "github",
+            Self::GitLab => "gitlab",
+        }
+    }
+
+    /// The OIDC issuer that must have issued the signing certificate.
+    fn issuer(self) -> &'static str {
+        match self {
+            Self::GitHub => GITHUB_ACTIONS_ISSUER,
+            Self::GitLab => GITLAB_ISSUER,
+        }
+    }
+}
+
+/// A publisher identity derived from a verified Sigstore signing certificate.
+///
+/// The owner, repository and ref come from the certificate SAN, so they match
+/// exactly what the build-time verifier checks. The numeric IDs and deployment
+/// environment are taken from the Fulcio CI claims when present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredPublisher {
+    pub provider: PublisherProvider,
+    pub owner: String,
+    pub repo: String,
+    pub ref_constraint: Option<String>,
+    pub repository_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub environment: Option<String>,
+}
+
+/// Derive a publisher from the identity, issuer and pins of a verified
+/// certificate. Returns `None` when the identity is not a supported forge
+/// identity or the issuer does not match the forge.
+fn publisher_from_certificate(
+    identity: &str,
+    issuer: &str,
+    repository_id: Option<String>,
+    owner_id: Option<String>,
+    environment: Option<String>,
+) -> Option<DiscoveredPublisher> {
+    let (provider, rest) =
+        if let Some(rest) = strip_prefix_ignore_ascii_case(identity, "https://github.com/") {
+            (PublisherProvider::GitHub, rest)
+        } else {
+            let rest = strip_prefix_ignore_ascii_case(identity, "https://gitlab.com/")?;
+            (PublisherProvider::GitLab, rest)
+        };
+    if issuer != provider.issuer() {
+        return None;
+    }
+
+    // The SAN carries the ref after the first `@`, the same split the verifier
+    // uses. Everything before it is the repository and workflow path.
+    let (path, git_ref) = match rest.split_once('@') {
+        Some((path, git_ref)) => (path, Some(git_ref)),
+        None => (rest, None),
+    };
+    let path = path.trim_end_matches('/');
+
+    let (owner, repo) = match provider {
+        PublisherProvider::GitHub => {
+            let mut segments = path.split('/');
+            let owner = segments.next().filter(|segment| !segment.is_empty())?;
+            let repo = segments.next().filter(|segment| !segment.is_empty())?;
+            (owner, repo)
+        }
+        PublisherProvider::GitLab => {
+            // GitLab SANs append `//<workflow file>` after the repository, and
+            // namespaces may contain subgroups. Match the publisher parser by
+            // treating the first path segment as the owner and the remainder as
+            // the repository.
+            let repo_path = path.split("//").next().unwrap_or(path);
+            repo_path.split_once('/')?
+        }
+    };
+    if owner.contains(['(', ')']) || repo.contains(['(', ')']) {
+        return None;
+    }
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+
+    let numeric = |id: Option<String>| {
+        id.filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+
+    Some(DiscoveredPublisher {
+        provider,
+        owner: owner.to_string(),
+        repo: repo.to_string(),
+        ref_constraint: git_ref.filter(|r| !r.is_empty()).map(ToOwned::to_owned),
+        repository_id: numeric(repository_id),
+        owner_id: numeric(owner_id),
+        environment: environment.filter(|e| !e.is_empty()),
+    })
+}
+
 /// A bundle that passed cryptographic verification against the artifact.
 struct VerifiedBundle<'a> {
     bundle: &'a sigstore_types::Bundle,
@@ -728,6 +843,104 @@ fn verify_bundles<'a>(
         }
     }
     (verified, errors)
+}
+
+/// Verify an attestation response and derive the publishers that signed it.
+///
+/// Unlike [`check_attestation_response`], no expected identity is supplied:
+/// the artifact digest is bound and the bundle is verified cryptographically,
+/// then the publisher is read from the verified signing certificate.
+fn discover_publishers_from_response(
+    artifact: Artifact<'_>,
+    artifact_sha256: &Sha256Hash,
+    response_json: &str,
+    kind: AttestationKind,
+    trusted_root: &TrustedRoot,
+) -> Result<Vec<DiscoveredPublisher>, CacheError> {
+    let bundles = parse_attestation_response(response_json)?;
+
+    verify_artifact_subject(artifact_sha256, &bundles)?;
+
+    let (verified, errors) = verify_bundles(&artifact, &bundles, kind, trusted_root);
+    if verified.is_empty() {
+        let mut msg = String::from("no attestation bundle passed signature verification");
+        for err in &errors {
+            msg.push_str(&format!("\n  verification error: {err}"));
+        }
+        return Err(CacheError::AttestationVerification(msg));
+    }
+
+    let mut publishers = Vec::new();
+    for bundle in &verified {
+        if !bundle.result.certificate_verified() {
+            continue;
+        }
+        let (Some(identity), Some(issuer)) = (bundle.identity(), bundle.result.issuer()) else {
+            continue;
+        };
+        let pins = bundle.pins(kind);
+        if let Some(publisher) = publisher_from_certificate(
+            identity,
+            issuer,
+            pins.repository_id,
+            pins.owner_id,
+            pins.environment,
+        ) && !publishers.contains(&publisher)
+        {
+            publishers.push(publisher);
+        }
+    }
+
+    if publishers.is_empty() {
+        return Err(CacheError::AttestationVerification(
+            "attestation verified, but no publisher identity could be derived from the signing \
+             certificate"
+                .to_string(),
+        ));
+    }
+
+    Ok(publishers)
+}
+
+/// Discover the publishers that signed a PyPI artifact.
+///
+/// Fetches the PEP 740 provenance for `source_url`, verifies it against the
+/// artifact bytes and the public-good Sigstore trust root, and returns the
+/// identities recorded in the verified signing certificates. `source_url` must
+/// be a `pypi.io` or `files.pythonhosted.org` URL.
+pub async fn discover_pypi_publishers(
+    source_url: &url::Url,
+    artifact: &[u8],
+) -> Result<Vec<DiscoveredPublisher>, CacheError> {
+    let bundle_url = derive_pypi_provenance_url(source_url).ok_or_else(|| {
+        CacheError::InvalidAttestationBundle(
+            "could not derive a PyPI provenance URL: attestations are only discovered for \
+             pypi.io and files.pythonhosted.org sources"
+                .to_string(),
+        )
+    })?;
+
+    tracing::info!("Downloading PyPI provenance from {}", bundle_url);
+    let client = BaseClient::new();
+    let response_json =
+        download_attestation_bundle(&client, &bundle_url, AttestationKind::PublicGood).await?;
+
+    let trusted_root = TrustedRoot::from_tuf(TufConfig::production())
+        .await
+        .map_err(|e| {
+            CacheError::SigstoreTrustRoot(format!(
+                "Failed to load Sigstore trusted root via TUF: {e}"
+            ))
+        })?;
+
+    let artifact_sha256 = Sha256Hash::new(Sha256::digest(artifact).into());
+    discover_publishers_from_response(
+        Artifact::from_blob(artifact),
+        &artifact_sha256,
+        &response_json,
+        AttestationKind::PublicGood,
+        &trusted_root,
+    )
 }
 
 /// Verify an attestation for a downloaded artifact.
@@ -1493,6 +1706,90 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("does not match any subject"), "{err}");
+    }
+
+    #[test]
+    fn test_discover_flask_publisher_offline() {
+        let root =
+            TrustedRoot::from_json(sigstore_trust_root::SIGSTORE_PRODUCTION_TRUSTED_ROOT).unwrap();
+        let digest = sha(FLASK_SHA);
+        let publishers = discover_publishers_from_response(
+            Artifact::from_digest(digest),
+            &digest,
+            FLASK_PROVENANCE,
+            AttestationKind::PublicGood,
+            &root,
+        )
+        .unwrap();
+        assert_eq!(
+            publishers,
+            vec![DiscoveredPublisher {
+                provider: PublisherProvider::GitHub,
+                owner: "pallets".into(),
+                repo: "flask".into(),
+                ref_constraint: Some("refs/tags/3.1.1".into()),
+                repository_id: Some("596892".into()),
+                owner_id: Some("16748505".into()),
+                environment: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn test_publisher_from_certificate() {
+        let github = publisher_from_certificate(
+            "https://github.com/pallets/flask/.github/workflows/publish.yaml@refs/tags/3.1.1",
+            GITHUB_ACTIONS_ISSUER,
+            Some("596892".into()),
+            Some("16748505".into()),
+            Some(String::new()),
+        )
+        .unwrap();
+        assert_eq!(github.provider, PublisherProvider::GitHub);
+        assert_eq!(github.owner, "pallets");
+        assert_eq!(github.repo, "flask");
+        assert_eq!(github.ref_constraint.as_deref(), Some("refs/tags/3.1.1"));
+        assert_eq!(github.repository_id.as_deref(), Some("596892"));
+        assert_eq!(github.owner_id.as_deref(), Some("16748505"));
+        assert_eq!(github.environment, None);
+
+        let gitlab = publisher_from_certificate(
+            "https://gitlab.com/group/subgroup/project//.gitlab-ci.yml@refs/heads/main",
+            GITLAB_ISSUER,
+            Some("42".into()),
+            Some("7".into()),
+            Some("release".into()),
+        )
+        .unwrap();
+        assert_eq!(gitlab.provider, PublisherProvider::GitLab);
+        assert_eq!(gitlab.owner, "group");
+        assert_eq!(gitlab.repo, "subgroup/project");
+        assert_eq!(gitlab.ref_constraint.as_deref(), Some("refs/heads/main"));
+        assert_eq!(gitlab.environment.as_deref(), Some("release"));
+
+        // The issuer must match the forge.
+        assert!(
+            publisher_from_certificate(
+                "https://github.com/pallets/flask@refs/tags/3.1.1",
+                GITLAB_ISSUER,
+                None,
+                None,
+                None,
+            )
+            .is_none()
+        );
+
+        // Non-numeric IDs are dropped.
+        let publisher = publisher_from_certificate(
+            "https://github.com/o/r@refs/heads/main",
+            GITHUB_ACTIONS_ISSUER,
+            Some("not-a-number".into()),
+            Some("1".into()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(publisher.repository_id, None);
+        assert_eq!(publisher.owner_id.as_deref(), Some("1"));
     }
 
     /// A single-publisher config that also pins IDs and an environment.

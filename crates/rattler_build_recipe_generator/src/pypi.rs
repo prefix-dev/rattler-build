@@ -45,6 +45,14 @@ pub struct PyPIOpts {
     #[cfg_attr(feature = "cli", arg(short, long))]
     pub tree: bool,
 
+    /// Add verified PyPI Sigstore attestation publishers to the generated recipe for build-time source verification
+    ///
+    /// Requires a build with the `attestations` feature. If the package has no
+    /// provenance, or it cannot be verified, the attestations are omitted with
+    /// a warning.
+    #[cfg_attr(feature = "cli", arg(long))]
+    pub add_attestations: bool,
+
     /// Specify the PyPI index URL(s) to use for recipe generation
     #[cfg_attr(
         feature = "cli",
@@ -189,15 +197,11 @@ pub struct PyPiMetadata {
     wheel_url: Option<String>,
 }
 
-async fn extract_build_requirements(
-    url: &str,
-    client: &reqwest::Client,
-) -> miette::Result<Vec<String>> {
-    let tar_data = crate::tarball::download(client, url).await?;
+fn extract_build_requirements_from_bytes(tar_data: &[u8]) -> miette::Result<Vec<String>> {
     // Only the sdist's own pyproject.toml counts; vendored or documentation
     // copies deeper in the archive must not win.
-    let Some(contents) = crate::tarball::find_archive_files(&tar_data, &["pyproject.toml"])?
-        .remove("pyproject.toml")
+    let Some(contents) =
+        crate::tarball::find_archive_files(tar_data, &["pyproject.toml"])?.remove("pyproject.toml")
     else {
         return Ok(Vec::new());
     };
@@ -822,6 +826,90 @@ async fn select_source_url<'a>(
     }
 }
 
+/// Discover the publishers that signed a PyPI artifact and convert them into
+/// recipe attestation entries. Any failure is non-fatal: a warning is logged
+/// and no attestations are emitted.
+#[cfg(all(feature = "attestations", not(target_arch = "wasm32")))]
+async fn discover_attestations(
+    source_url: &str,
+    sdist_data: &[u8],
+    version: &str,
+) -> Vec<serialize::AttestationConfig> {
+    let source_url = match url::Url::parse(source_url) {
+        Ok(url) => url,
+        Err(e) => {
+            tracing::warn!("Failed to parse the source URL for attestation discovery: {e}");
+            return Vec::new();
+        }
+    };
+
+    let publishers =
+        match rattler_build_source_cache::discover_pypi_publishers(&source_url, sdist_data).await {
+            Ok(publishers) => publishers,
+            Err(e) => {
+                tracing::warn!(
+                    "No usable Sigstore attestation found for {}; skipping `attestations`: {e}",
+                    source_url
+                );
+                return Vec::new();
+            }
+        };
+
+    if publishers.is_empty() {
+        return Vec::new();
+    }
+
+    let publishers = publishers
+        .into_iter()
+        .map(|publisher| {
+            serialize::Publisher::pinned(
+                publisher.provider.as_str(),
+                &publisher.owner,
+                &publisher.repo,
+                template_ref(publisher.ref_constraint, version),
+                publisher.repository_id,
+                publisher.owner_id,
+                publisher.environment,
+            )
+        })
+        .collect();
+
+    vec![serialize::AttestationConfig {
+        bundle_url: None,
+        publishers,
+    }]
+}
+
+/// Replace a trailing `/<version>` or `/v<version>` in a tag ref with the
+/// recipe's `${{ version }}` template, mirroring how the source URL is templated.
+#[cfg(all(feature = "attestations", not(target_arch = "wasm32")))]
+fn template_ref(ref_constraint: Option<String>, version: &str) -> Option<String> {
+    ref_constraint.map(|git_ref| {
+        if let Some(prefix) = git_ref.strip_suffix(version) {
+            if prefix.ends_with('/') {
+                return format!("{prefix}${{{{ version }}}}");
+            }
+            if let Some(prefix) = prefix.strip_suffix('v')
+                && prefix.ends_with('/') {
+                    return format!("{prefix}v${{{{ version }}}}");
+                }
+        }
+        git_ref
+    })
+}
+
+#[cfg(not(all(feature = "attestations", not(target_arch = "wasm32"))))]
+async fn discover_attestations(
+    _source_url: &str,
+    _sdist_data: &[u8],
+    _version: &str,
+) -> Vec<serialize::AttestationConfig> {
+    tracing::warn!(
+        "Attestation discovery is not available in this build; skipping `attestations`."
+    );
+    Vec::new()
+}
+
 /// Create a `serialize::Recipe` from the provided options and PyPI metadata.
 pub async fn create_recipe(
     opts: &PyPIOpts,
@@ -867,11 +955,43 @@ pub async fn create_recipe(
         metadata.release.url.clone()
     };
 
+    // Download the sdist once: it is used both to extract build requirements
+    // and, when enabled, to bind the PyPI provenance to the artifact.
+    let sdist_data = match crate::tarball::download(client, &metadata.release.url).await {
+        Ok(data) => Some(data),
+        Err(e) => {
+            tracing::warn!(
+                "Failed to download the sdist for {}: {} — build requirements will fall back to \
+                 `pip`{}.",
+                opts.package,
+                e,
+                if opts.add_attestations {
+                    " and attestations will be skipped"
+                } else {
+                    ""
+                }
+            );
+            None
+        }
+    };
+
+    let attestations = if opts.add_attestations {
+        match &sdist_data {
+            Some(data) => {
+                discover_attestations(&metadata.release.url, data, &metadata.info.version).await
+            }
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
     recipe.source.push(
         UrlSourceElement {
             url: vec![release_url.replace(metadata.info.version.as_str(), "${{ version }}")],
             sha256: metadata.release.digests.get("sha256").cloned(),
             md5: None,
+            attestations,
         }
         .into(),
     );
@@ -926,22 +1046,24 @@ pub async fn create_recipe(
     let mapping_url = opts.use_mapping.then_some(PYPI_TO_CONDA_URL);
 
     // Check for build requirements — best-effort, fall back to just pip.
-    match extract_build_requirements(&metadata.release.url, client).await {
-        Ok(build_reqs) => {
-            for req in build_reqs {
-                let mapped_req = map_requirement(&req, client, mapping_url).await;
-                recipe
-                    .requirements
-                    .host
-                    .push(format_requirement(&mapped_req).into());
+    if let Some(sdist_data) = &sdist_data {
+        match extract_build_requirements_from_bytes(sdist_data) {
+            Ok(build_reqs) => {
+                for req in build_reqs {
+                    let mapped_req = map_requirement(&req, client, mapping_url).await;
+                    recipe
+                        .requirements
+                        .host
+                        .push(format_requirement(&mapped_req).into());
+                }
             }
-        }
-        Err(e) => {
-            tracing::warn!(
-                "Failed to extract build requirements for {}: {} — only pip will be added as a build dep.",
-                opts.package,
-                e
-            );
+            Err(e) => {
+                tracing::warn!(
+                    "Failed to extract build requirements for {}: {} — only pip will be added as a build dep.",
+                    opts.package,
+                    e
+                );
+            }
         }
     }
     recipe.requirements.host.push("pip".into());
@@ -1210,6 +1332,7 @@ mod tests {
             write: false,
             use_mapping: false,
             tree: true,
+            add_attestations: false,
             pypi_index_urls: vec![format!("{base_url}/pypi")],
         };
         generate_pypi_recipe(&opts).await.unwrap();
@@ -1253,6 +1376,7 @@ mod tests {
             write: false,
             use_mapping: false,
             tree: true,
+            add_attestations: false,
             pypi_index_urls: vec![format!("{base_url}/pypi")],
         };
         generate_pypi_recipe(&opts).await.unwrap();
@@ -1321,6 +1445,7 @@ mod tests {
             write: false,
             use_mapping: false,
             tree: false,
+            add_attestations: false,
             pypi_index_urls: vec![format!("{base_url}/first"), format!("{base_url}/second")],
         };
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -1344,6 +1469,7 @@ mod tests {
             write: false,
             use_mapping: true,
             tree: false,
+            add_attestations: false,
             pypi_index_urls: vec!["https://pypi.org/pypi".to_string()],
         };
 
@@ -1362,6 +1488,7 @@ mod tests {
             write: false,
             use_mapping: true,
             tree: false,
+            add_attestations: false,
             pypi_index_urls: vec!["https://pypi.org/pypi".to_string()],
         };
 
@@ -1378,6 +1505,64 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "attestations", not(target_arch = "wasm32")))]
+    #[tokio::test]
+    async fn test_flask_noarch_recipe_generation_with_attestations() {
+        let opts = PyPIOpts {
+            package: "flask".into(),
+            version: Some("3.1.1".into()),
+            write: false,
+            use_mapping: true,
+            tree: false,
+            add_attestations: true,
+            pypi_index_urls: vec!["https://pypi.org/pypi".to_string()],
+        };
+
+        let client = reqwest::Client::new();
+        let metadata = fetch_pypi_metadata(&opts, &client).await.unwrap();
+        let recipe = create_recipe(&opts, &metadata, &client).await.unwrap();
+
+        let crate::serialize::SourceElement::Url(source) = &recipe.source[0] else {
+            panic!("expected a URL source");
+        };
+        assert_eq!(source.attestations.len(), 1);
+        assert!(source.attestations[0].bundle_url.is_none());
+        assert_eq!(
+            source.attestations[0].publishers,
+            vec![crate::serialize::Publisher::Short(
+                "github:pallets(16748505)/flask(596892)@refs/tags/${{ version }}".to_string()
+            )]
+        );
+
+        assert_yaml_snapshot!(recipe);
+        insta::assert_snapshot!(
+            "flask_noarch_with_attestations_rendered",
+            post_process_markers(recipe.to_string())
+        );
+    }
+
+    #[cfg(all(feature = "attestations", not(target_arch = "wasm32")))]
+    #[test]
+    fn test_template_ref() {
+        assert_eq!(
+            template_ref(Some("refs/tags/3.1.1".to_string()), "3.1.1"),
+            Some("refs/tags/${{ version }}".to_string())
+        );
+        assert_eq!(
+            template_ref(Some("refs/tags/v3.1.1".to_string()), "3.1.1"),
+            Some("refs/tags/v${{ version }}".to_string())
+        );
+        assert_eq!(
+            template_ref(Some("refs/heads/main".to_string()), "3.1.1"),
+            Some("refs/heads/main".to_string())
+        );
+        assert_eq!(
+            template_ref(Some("refs/tags/3.1.10".to_string()), "3.1.1"),
+            Some("refs/tags/3.1.10".to_string())
+        );
+        assert_eq!(template_ref(None, "3.1.1"), None);
+    }
+
     #[tokio::test]
     async fn test_build_requirements_with_markers() {
         let opts = PyPIOpts {
@@ -1386,6 +1571,7 @@ mod tests {
             write: false,
             use_mapping: true,
             tree: false,
+            add_attestations: false,
             pypi_index_urls: vec!["https://pypi.org/pypi".to_string()],
         };
 
@@ -1577,6 +1763,7 @@ mod tests {
             write: false,
             use_mapping: true,
             tree: false,
+            add_attestations: false,
             pypi_index_urls: vec!["https://pypi.org/pypi".to_string()],
         };
 

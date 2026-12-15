@@ -5101,6 +5101,7 @@ dependencies = [
  "insta",
  "itertools 0.15.0",
  "miette",
+ "rattler_build_source_cache",
  "rattler_conda_types",
  "rattler_digest",
  "rattler_repodata_gateway",

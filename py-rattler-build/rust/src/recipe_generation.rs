@@ -21,6 +21,7 @@ pub fn generate_pypi_recipe_string_py(
         write: false,
         use_mapping,
         tree: false,
+        add_attestations: false,
         pypi_index_urls: pypi_index_urls
             .unwrap_or_else(|| vec!["https://pypi.org/pypi".to_string()]),
     };
