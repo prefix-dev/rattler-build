@@ -464,6 +464,41 @@ def test_staging_render_only(
         assert staging_caches[0]["name"] == "foo-build"
 
 
+def test_staging_render_with_solve(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
+    """Test that `--render-only --with-solve` resolves the staging cache.
+
+    Nothing is built, but the dependencies and run exports that an output
+    inherits from its staging cache must be part of the rendered output.
+    """
+    rendered = rattler_build.render(
+        recipes / "staging/staging-complex-deps.yaml",
+        tmp_path,
+        with_solve=True,
+        extra_args=["--experimental"],
+    )
+    outputs = {o["recipe"]["package"]["name"]: o for o in rendered}
+
+    def run_exports(output):
+        depends = output["finalized_dependencies"]["run"]["depends"]
+        return [dep["spec"] for dep in depends if "run_export" in dep]
+
+    # The staging cache environments are solved
+    full = outputs["complex-deps-full"]
+    cache_deps = full["finalized_cache_dependencies"]
+    assert any(r["name"] == "cmake" for r in cache_deps["build"]["resolved"])
+    assert any(r["name"] == "libcurl" for r in cache_deps["host"]["resolved"])
+
+    # Run exports are inherited from the staging cache ...
+    assert any("libcurl" in spec for spec in run_exports(full))
+    # ... except those the staging cache ignores
+    assert not any("openssl" in spec for spec in run_exports(full))
+
+    # `run_exports: false` inherits no run exports
+    assert run_exports(outputs["complex-deps-minimal"]) == []
+
+
 def test_staging_hash_includes_variant(
     rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
 ):
