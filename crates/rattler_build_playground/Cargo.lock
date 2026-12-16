@@ -454,7 +454,7 @@ dependencies = [
  "iana-time-zone",
  "num-traits",
  "serde",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1612,7 +1612,7 @@ dependencies = [
  "portable-atomic-util",
  "serde_core",
  "wasm-bindgen",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -1628,7 +1628,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2031,7 +2031,7 @@ dependencies = [
  "libc",
  "redox_syscall 0.5.18",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2043,7 +2043,7 @@ dependencies = [
  "libc",
  "redox_syscall 0.9.5",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2204,7 +2204,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rattler_build_jinja"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "fs-err",
  "indexmap 2.14.2",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_recipe"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "fs-err",
  "globset",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_recipe_generator"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "async-recursion",
  "flate2",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_script"
-version = "0.2.22"
+version = "0.2.23"
 dependencies = [
  "clap",
  "console",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_types"
-version = "0.1.25"
+version = "0.1.26"
 dependencies = [
  "globset",
  "itertools 0.15.0",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_variant_config"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "fs-err",
  "marked-yaml",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_yaml_parser"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "marked-yaml",
  "miette",
@@ -2366,9 +2366,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_cache"
-version = "0.12.8"
+version = "0.12.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "534822d9febf1ed9ec168413501a71096a65d4403e0b43a9633165bfcf93a623"
+checksum = "f5253657f4514a2fbd9814a7012c7f6b521ae2201c528e4f4e10a32cb33e10a7"
 dependencies = [
  "anyhow",
  "astral-reqwest-middleware",
@@ -2399,9 +2399,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_conda_types"
-version = "0.60.0"
+version = "0.60.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47f042f053d0be67ed66106c462a9f91ab487e057137c7d7911ef8633e15b886"
+checksum = "eba318f3f34a7af44dd44d036142c851a360ab458ba8c5b879eeb5c0086f1719"
 dependencies = [
  "ahash",
  "core-foundation",
@@ -2441,9 +2441,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_conda_version"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e8f368418a91617817c34ec666410baef00d098ec98282a9fdaae9bbb410883"
+checksum = "b86a73b7b72715dcec101cf77aa20b37777626e36df3324971e2af5a41b66b3a"
 dependencies = [
  "itertools 0.15.0",
  "nom",
@@ -2483,9 +2483,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_networking"
-version = "0.34.13"
+version = "0.34.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee0ca1ca756a3bf567499937471a3faa6614cc3c78fd3040170856c6f7db0c1f"
+checksum = "be0d8d523206b26c0a96f5714d521d15f1876250a96d418af5b2d8609b593481"
 dependencies = [
  "ambient-id",
  "astral-reqwest-middleware",
@@ -2511,9 +2511,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_package_streaming"
-version = "0.29.2"
+version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c838422e1bd2106a602751502ca2797251496f4c58311121da027c1e7d6613f8"
+checksum = "2663cf29e1f7e75c6000963b2905f8ea19b7e84046184409deb35db339b64699"
 dependencies = [
  "astral-reqwest-middleware",
  "astral-tokio-tar",
@@ -2564,9 +2564,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_repodata_gateway"
-version = "0.39.1"
+version = "0.39.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c47fa7363b754702368c03adad0304928db5853b2677f0905acc2e561c4c17e"
+checksum = "d8b966df3b748204fb0efb56f1cb82f810d9e8cd70d380497bebf1bdbc666ba6"
 dependencies = [
  "ahash",
  "anyhow",
@@ -2624,7 +2624,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasmtimer",
  "web-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zstd",
 ]
 
@@ -3833,7 +3833,7 @@ checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
 dependencies = [
  "windows-implement",
  "windows-interface",
- "windows-link",
+ "windows-link 0.2.1",
  "windows-result",
  "windows-strings",
 ]
@@ -3867,12 +3867,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3881,7 +3887,7 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3908,7 +3914,16 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
