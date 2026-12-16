@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.27](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe_generator-v0.1.26...rattler_build_recipe_generator-v0.1.27) - 2026-12-16
+
+### Fixed
+
+- *(generate-recipe)* strip parentheses from legacy PyPI version specifiers ([#3014](https://github.com/prefix-dev/rattler-build/pull/3014))
+
 ## [0.1.26](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe_generator-v0.1.25...rattler_build_recipe_generator-v0.1.26) - 2026-12-10
 
 ### Fixed

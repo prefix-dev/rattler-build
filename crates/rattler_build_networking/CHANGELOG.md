@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.25](https://github.com/prefix-dev/rattler-build/compare/rattler_build_networking-v0.1.24...rattler_build_networking-v0.1.25) - 2026-12-16
+
+### Added
+
+- read package cache, network, repodata, and concurrency settings from the configuration ([#3025](https://github.com/prefix-dev/rattler-build/pull/3025))
+
 ## [0.1.24](https://github.com/prefix-dev/rattler-build/compare/rattler_build_networking-v0.1.23...rattler_build_networking-v0.1.24) - 2026-12-10
 
 ### Other
