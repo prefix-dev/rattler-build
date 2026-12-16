@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.30](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.29...rattler_build_core-v0.2.30) - 2026-12-16
+
+### Added
+
+- read package cache, network, repodata, and concurrency settings from the configuration ([#3025](https://github.com/prefix-dev/rattler-build/pull/3025))
+- support multichannels ([#3024](https://github.com/prefix-dev/rattler-build/pull/3024))
+
 ## [0.2.29](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.28...rattler_build_core-v0.2.29) - 2026-12-10
 
 ### Fixed
