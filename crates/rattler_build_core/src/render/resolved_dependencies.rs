@@ -6,6 +6,7 @@ use std::{
 };
 
 use indicatif::{HumanBytes, MultiProgress, ProgressBar, ProgressStyle};
+use itertools::Itertools;
 use rattler::install::Placement;
 use rattler_build_recipe::stage1::{Dependency, Requirements};
 use rattler_build_types::{PinArgs, PinError};
@@ -1093,9 +1094,17 @@ pub(crate) async fn resolve_dependencies(
         constraints.extend(host_run_exports.weak_constraints.iter().cloned());
     }
 
+    // The same spec can come from more than one place, e.g. a run export that is
+    // inherited from a staging cache and also added by the host environment.
+    let unique = |deps: Vec<DependencyInfo>| -> Vec<DependencyInfo> {
+        deps.into_iter()
+            .unique_by(|dep| dep.spec().to_string())
+            .collect()
+    };
+
     let run_specs = FinalizedRunDependencies {
-        depends,
-        constraints,
+        depends: unique(depends),
+        constraints: unique(constraints),
         extra_depends,
         run_exports: rendered_run_exports,
     };

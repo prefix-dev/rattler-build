@@ -50,6 +50,8 @@ outputs:
       from: complex-build
       run_exports: true # Inherit run_exports from staging (except ignored ones)
     requirements:
+      host:
+        - zlib # Also a host dependency of the staging output: same run export twice
       run:
         - zlib # Explicit runtime dependency
         - libcurl

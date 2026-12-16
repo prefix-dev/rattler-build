@@ -495,6 +495,11 @@ def test_staging_render_with_solve(
     # ... except those the staging cache ignores
     assert not any("openssl" in spec for spec in run_exports(full))
 
+    # A run export that comes from the staging cache and from the output's own
+    # host environment is listed once
+    assert len(run_exports(full)) == len(set(run_exports(full)))
+    assert any("libzlib" in spec for spec in run_exports(full))
+
     # `run_exports: false` inherits no run exports
     assert run_exports(outputs["complex-deps-minimal"]) == []
 
