@@ -767,7 +767,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -2204,7 +2204,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "rattler_build_jinja"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "fs-err",
  "indexmap 2.14.2",
@@ -2249,7 +2249,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_recipe"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "fs-err",
  "globset",
@@ -2282,7 +2282,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_recipe_generator"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "async-recursion",
  "flate2",
@@ -2311,7 +2311,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_script"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "clap",
  "console",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_types"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "globset",
  "itertools 0.15.0",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_variant_config"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "fs-err",
  "marked-yaml",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "rattler_build_yaml_parser"
-version = "0.1.28"
+version = "0.1.29"
 dependencies = [
  "marked-yaml",
  "miette",
@@ -2366,9 +2366,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_cache"
-version = "0.12.10"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5253657f4514a2fbd9814a7012c7f6b521ae2201c528e4f4e10a32cb33e10a7"
+checksum = "32e403f9cd49fb47ef27436daa3ebdcf3e4af91c2398ebe595014a384c30b9c6"
 dependencies = [
  "anyhow",
  "astral-reqwest-middleware",
@@ -2399,9 +2399,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_conda_types"
-version = "0.60.2"
+version = "0.61.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eba318f3f34a7af44dd44d036142c851a360ab458ba8c5b879eeb5c0086f1719"
+checksum = "cc171446ecf9af75f8071920111b7110f9d9de81b7bb5e57acbddce2f15c6836"
 dependencies = [
  "ahash",
  "core-foundation",
@@ -2441,9 +2441,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_conda_version"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b86a73b7b72715dcec101cf77aa20b37777626e36df3324971e2af5a41b66b3a"
+checksum = "351072341169b136f5f6e3d3254073daa28b3a9cc684749539e63e321533b4c6"
 dependencies = [
  "itertools 0.15.0",
  "nom",
@@ -2483,9 +2483,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_networking"
-version = "0.34.15"
+version = "0.34.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be0d8d523206b26c0a96f5714d521d15f1876250a96d418af5b2d8609b593481"
+checksum = "025489aaa59ef64b4aabbd5a5892043a027da427b28e22d9db70cd8727c78888"
 dependencies = [
  "ambient-id",
  "astral-reqwest-middleware",
@@ -2511,9 +2511,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_package_streaming"
-version = "0.30.1"
+version = "0.30.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2663cf29e1f7e75c6000963b2905f8ea19b7e84046184409deb35db339b64699"
+checksum = "5bd615c48e1cb2982a155b2e9c9ca90b1f6d4ebb05b4c5822014a142fcec7e20"
 dependencies = [
  "astral-reqwest-middleware",
  "astral-tokio-tar",
@@ -2564,9 +2564,9 @@ dependencies = [
 
 [[package]]
 name = "rattler_repodata_gateway"
-version = "0.39.3"
+version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8b966df3b748204fb0efb56f1cb82f810d9e8cd70d380497bebf1bdbc666ba6"
+checksum = "ef0a2f41e846b006aaef57f6c9bbffde89a1c197af8c268800c900460b129df6"
 dependencies = [
  "ahash",
  "anyhow",

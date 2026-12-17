@@ -827,7 +827,7 @@ fn set_jinja(
         // remove trailing .* or *
         let version = version.trim_end_matches(".*").trim_end_matches('*');
 
-        let version = Version::from_str(version).map_err(|e| {
+        let version = Version::from_str(version, ParseStrictness::Lenient).map_err(|e| {
             minijinja::Error::new(
                 minijinja::ErrorKind::CannotDeserialize,
                 format!("Failed to deserialize `version`: {}", e),
@@ -1797,6 +1797,34 @@ mod tests {
             !jinja
                 .eval("match(python, '>3.5,<3.7')")
                 .expect("test 6")
+                .is_true()
+        );
+    }
+
+    #[test]
+    fn eval_match_dashed_variant() {
+        // Variant values such as R versions may use `-`, which is read as `_`.
+        let variant = BTreeMap::from_iter(vec![("r_base".into(), "4.3-1".into())]);
+
+        let options = JinjaConfig {
+            target_platform: Subdir::Linux64,
+            build_platform: Subdir::Linux64,
+            host_platform: Subdir::Linux64,
+            variant,
+            ..Default::default()
+        };
+        let jinja = Jinja::new(options);
+
+        assert!(
+            jinja
+                .eval("match(r_base, '>=4.3.1')")
+                .expect("test 1")
+                .is_true()
+        );
+        assert!(
+            !jinja
+                .eval("match(r_base, '>=4.3.2')")
+                .expect("test 2")
                 .is_true()
         );
     }
