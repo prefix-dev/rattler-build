@@ -22,7 +22,7 @@ rattler-build debug setup [OPTIONS]
 - <a id="arg---build-platform" href="#arg---build-platform">`--build-platform <BUILD_PLATFORM>`</a>
 :  The build platform to build for (defaults to current platform)
 - <a id="arg---channel" href="#arg---channel">`--channel (-c) <CHANNELS>`</a>
-:  Channels to use when building
+:  Channels to use when building. A multichannel can be given by its name in the `multichannels` configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels share one priority tier when solving
 <br>May be provided more than once.
 - <a id="arg---output-name" href="#arg---output-name">`--output-name <OUTPUT_NAME>`</a>
 :  Name of the specific output to debug (only required when a recipe has multiple outputs)

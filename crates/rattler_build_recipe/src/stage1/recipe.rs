@@ -262,13 +262,14 @@ impl Recipe {
 mod tests {
     use super::*;
     use crate::stage0::License;
+    use rattler_conda_types::ParseStrictness;
     use rattler_conda_types::{PackageName, VersionWithSource};
     use std::str::FromStr;
 
     #[test]
     fn test_recipe_minimal() {
         let name = PackageName::from_str("foo").unwrap();
-        let version = VersionWithSource::from_str("1.0.0").unwrap();
+        let version = VersionWithSource::from_str("1.0.0", ParseStrictness::Strict).unwrap();
         let pkg = Package::new(name, version);
         let build = Build::default();
         let about = About::default();
@@ -301,7 +302,7 @@ mod tests {
         use crate::stage1::Dependency;
 
         let name = PackageName::from_str("bar").unwrap();
-        let version = VersionWithSource::from_str("2.0.0").unwrap();
+        let version = VersionWithSource::from_str("2.0.0", ParseStrictness::Strict).unwrap();
         let pkg = Package::new(name, version);
         let build = Build::with_number(3);
         let about = About {

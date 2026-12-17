@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use rattler_build_recipe::stage1::HashInfo;
 use rattler_build_script::EnvironmentIsolation;
 use rattler_build_types::NormalizedKey;
-use rattler_conda_types::{ChannelUrl, NamedChannelOrUrl, Subdir};
+use rattler_conda_types::{ChannelSpecifier, MultiChannels, Subdir};
 use rattler_config::config::build::PackageFormatAndCompression;
 use rattler_solve::{ExcludeNewer, SolveStrategy};
 use std::{
@@ -116,7 +116,7 @@ pub(crate) fn output_from_rendered_variant(
     rendered_variant: &render::PyRenderedVariant,
     tool_config: &::rattler_build::tool_configuration::Configuration,
     output_dir: &Path,
-    channels: &[NamedChannelOrUrl],
+    channels: &[ChannelSpecifier],
     no_build_id: bool,
     package_format: Option<&PackageFormatAndCompression>,
     no_include_recipe: bool,
@@ -174,11 +174,14 @@ pub(crate) fn output_from_rendered_variant(
         .or_else(Subdir::current)
         .ok_or_else(|| RattlerBuildError::Other("unsupported build platform".into()))?;
 
-    let channels_urls: Vec<ChannelUrl> = channels
-        .iter()
-        .map(|c| c.clone().into_base_url(&tool_config.channel_config))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| RattlerBuildError::Other(format!("channel error: {}", e)))?;
+    // No configuration is loaded here, so only inline multichannels
+    // (`NAME=CHANNEL,CHANNEL,...`) group channels.
+    let (channels_urls, multichannels) = ::rattler_build::types::resolve_channels(
+        channels.iter().cloned(),
+        &MultiChannels::new(),
+        &tool_config.channel_config,
+    )
+    .map_err(|e| RattlerBuildError::Other(format!("channel error: {}", e)))?;
 
     let hash_info = hash_info.unwrap_or_else(|| HashInfo {
         hash: String::new(),
@@ -215,6 +218,7 @@ pub(crate) fn output_from_rendered_variant(
             .build()
             .map_err(|e| RattlerBuildError::Other(format!("directory setup error: {}", e)))?,
             channels: channels_urls,
+            multichannels,
             channel_priority: tool_config.channel_priority,
             solve_strategy: SolveStrategy::Highest,
             timestamp,
@@ -281,10 +285,10 @@ pub fn build_rendered_variant_py(
 
     let env_isolation: EnvironmentIsolation = env_isolation.into();
 
-    let channels: Vec<NamedChannelOrUrl> = channels
+    let channels: Vec<ChannelSpecifier> = channels
         .iter()
         .map(|c| {
-            NamedChannelOrUrl::from_str(c).map_err(|e| RattlerBuildError::Channel(e.to_string()))
+            ChannelSpecifier::from_str(c).map_err(|e| RattlerBuildError::Channel(e.to_string()))
         })
         .collect::<Result<_, _>>()?;
 

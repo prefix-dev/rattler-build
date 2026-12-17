@@ -5,8 +5,6 @@ use rattler_build_jinja::JinjaTemplate;
 use rattler_build_yaml_parser::{ParseMapping, helpers::contains_jinja_template};
 use rattler_conda_types::SourcePackageName;
 
-use std::str::FromStr;
-
 use crate::{
     error::{ParseError, ParseResult},
     stage0::{Value, package::Package, parser::helpers::get_span},
@@ -78,8 +76,11 @@ pub fn parse_package(yaml: &MarkedNode) -> ParseResult<Package> {
         Value::new_template(template, Some(version_span))
     } else {
         // Concrete version
-        let version_with_source = rattler_conda_types::VersionWithSource::from_str(version_str)
-            .map_err(|e| ParseError::invalid_value("version", e.to_string(), version_span))?;
+        let version_with_source = rattler_conda_types::VersionWithSource::from_str(
+            version_str,
+            rattler_conda_types::ParseStrictness::Strict,
+        )
+        .map_err(|e| ParseError::invalid_value("version", e.to_string(), version_span))?;
         Value::new_concrete(version_with_source, Some(version_span))
     };
 

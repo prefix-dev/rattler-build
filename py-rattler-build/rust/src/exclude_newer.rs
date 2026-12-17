@@ -1,6 +1,6 @@
 use std::{collections::HashMap, str::FromStr};
 
-use jiff::Timestamp;
+use jiff_02::Timestamp;
 use pyo3::{exceptions::PyValueError, prelude::*};
 use rattler_conda_types::{ChannelUrl, PackageName};
 use rattler_redaction::Redact;
@@ -42,18 +42,25 @@ fn exclude_newer_policy(
         return Ok(None);
     }
 
-    let mut policy = ExcludeNewer::from_datetime(cutoff.unwrap_or(Timestamp::MAX))
-        .with_timestamp_policy(if include_unknown_timestamp {
+    let to_cutoff = |ts: Option<Timestamp>| -> PyResult<jiff::Timestamp> {
+        Ok(ts
+            .map(crate::timestamp::from_python)
+            .transpose()?
+            .unwrap_or(jiff::Timestamp::MAX))
+    };
+    let mut policy = ExcludeNewer::from_datetime(to_cutoff(cutoff)?).with_timestamp_policy(
+        if include_unknown_timestamp {
             TimestampPolicy::AllowMissing
         } else {
             TimestampPolicy::RequireTimestamp
-        });
+        },
+    );
     #[allow(deprecated)]
     for (name, cutoff) in packages {
         let package = PackageName::from_str(&name).map_err(|err| {
             PyValueError::new_err(format!("invalid ExcludeNewer package name {name:?}: {err}"))
         })?;
-        policy = policy.with_package_cutoff(package, cutoff.unwrap_or(Timestamp::MAX));
+        policy = policy.with_package_cutoff(package, to_cutoff(cutoff)?);
     }
     for (channel, cutoff) in channels {
         let url = url::Url::parse(&channel).map_err(|err| {
@@ -67,7 +74,7 @@ fn exclude_newer_policy(
         // Repodata records use the normalized base URL with credentials
         // redacted. Match that key while leaving transport URLs untouched.
         let channel = ChannelUrl::from(url).url().clone().redact().to_string();
-        policy = policy.with_channel_cutoff(channel, cutoff.unwrap_or(Timestamp::MAX));
+        policy = policy.with_channel_cutoff(channel, to_cutoff(cutoff)?);
     }
     Ok(Some(policy))
 }

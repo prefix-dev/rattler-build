@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.31](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.30...rattler_build_core-v0.2.31) - 2026-12-17
+
+### Fixed
+
+- update rattler to 0.56 and accept dashed variant versions in `match` ([#3031](https://github.com/prefix-dev/rattler-build/pull/3031))
+
+## [0.2.30](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.29...rattler_build_core-v0.2.30) - 2026-12-16
+
+### Added
+
+- read package cache, network, repodata, and concurrency settings from the configuration ([#3025](https://github.com/prefix-dev/rattler-build/pull/3025))
+- support multichannels ([#3024](https://github.com/prefix-dev/rattler-build/pull/3024))
+
+## [0.2.29](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.28...rattler_build_core-v0.2.29) - 2026-12-10
+
+### Fixed
+
+- only use dynamic width for run dependencies when in an interactive terminal ([#3018](https://github.com/prefix-dev/rattler-build/pull/3018))
+- handle overlong host prefixes ([#2995](https://github.com/prefix-dev/rattler-build/pull/2995))
+- *(test)* route only tested package to temp cache layer and limit concurrent downloads ([#2970](https://github.com/prefix-dev/rattler-build/pull/2970))
+- Allow pin_compatible to resolve requirements from inherited staging output ([#2978](https://github.com/prefix-dev/rattler-build/pull/2978))
+
 ## [0.2.28](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.27...rattler_build_core-v0.2.28) - 2026-12-03
 
 ### Fixed

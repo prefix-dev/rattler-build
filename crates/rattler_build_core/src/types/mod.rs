@@ -20,10 +20,12 @@ use crate::tool_configuration;
 mod build_configuration;
 mod build_output;
 mod directories;
+mod multichannel;
 
 pub use build_configuration::BuildConfiguration;
 pub use build_output::BuildOutput as Output;
 pub use directories::{Directories, ExecutionDirectories, padded_host_prefix};
+pub use multichannel::{MultiChannelUrls, gateway_sources, resolve_channels};
 
 /// Settings when creating the package (compression etc.)
 #[derive(Debug, Clone, Serialize, Deserialize)]

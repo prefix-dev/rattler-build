@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use ::rattler_build::types::MultiChannelUrls;
 use ::rattler_build::{
     debug as core_debug, metadata::Output, source::create_patch, tool_configuration::Configuration,
 };
 use pyo3::prelude::*;
 use rattler_build_script::EnvironmentIsolation;
-use rattler_conda_types::{ChannelUrl, NamedChannelOrUrl};
+use rattler_conda_types::{ChannelSpecifier, ChannelUrl, MultiChannels};
 
 use crate::build::output_from_rendered_variant;
 use crate::error::RattlerBuildError;
@@ -23,6 +24,7 @@ pub struct PyDebugSession {
     output: Output,
     setup_log: Vec<String>,
     channels: Vec<ChannelUrl>,
+    multichannels: Vec<MultiChannelUrls>,
     tool_config: Configuration,
 }
 
@@ -145,21 +147,22 @@ impl PyDebugSession {
             }
         };
 
-        let channels: Vec<ChannelUrl> = if let Some(ch) = channels {
-            let channel_config = &self.tool_config.channel_config;
-            ch.iter()
+        let (channels, multichannels) = if let Some(ch) = channels {
+            let specs = ch
+                .iter()
                 .map(|c| {
-                    NamedChannelOrUrl::from_str(c)
+                    ChannelSpecifier::from_str(c)
                         .map_err(|e| RattlerBuildError::Channel(e.to_string()))
-                        .and_then(|named| {
-                            named.into_base_url(channel_config).map_err(|e| {
-                                RattlerBuildError::Other(format!("channel error: {}", e))
-                            })
-                        })
                 })
-                .collect::<Result<_, _>>()?
+                .collect::<Result<Vec<_>, _>>()?;
+            ::rattler_build::types::resolve_channels(
+                specs,
+                &MultiChannels::new(),
+                &self.tool_config.channel_config,
+            )
+            .map_err(|e| RattlerBuildError::Other(format!("channel error: {}", e)))?
         } else {
-            self.channels.clone()
+            (self.channels.clone(), self.multichannels.clone())
         };
 
         run_async_task(async {
@@ -168,6 +171,7 @@ impl PyDebugSession {
                 prefix_dir,
                 &specs,
                 &channels,
+                &multichannels,
                 &self.tool_config,
                 self.output
                     .build_configuration
@@ -272,25 +276,19 @@ pub fn create_debug_session_py(
     // Ensure output directory exists
     fs_err::create_dir_all(&output_dir).map_err(RattlerBuildError::Io)?;
 
-    let channels_named: Vec<NamedChannelOrUrl> = channels
+    let channels: Vec<ChannelSpecifier> = channels
         .unwrap_or_else(|| vec!["conda-forge".to_string()])
         .iter()
         .map(|c| {
-            NamedChannelOrUrl::from_str(c).map_err(|e| RattlerBuildError::Channel(e.to_string()))
+            ChannelSpecifier::from_str(c).map_err(|e| RattlerBuildError::Channel(e.to_string()))
         })
         .collect::<Result<_, _>>()?;
-
-    let channels_urls: Vec<ChannelUrl> = channels_named
-        .iter()
-        .map(|c| c.clone().into_base_url(&tool_config.channel_config))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| RattlerBuildError::Other(format!("channel error: {}", e)))?;
 
     let output = output_from_rendered_variant(
         &rendered_variant,
         &tool_config,
         &output_dir,
-        &channels_named,
+        &channels,
         no_build_id,
         None,
         true, // no_include_recipe
@@ -324,9 +322,10 @@ pub fn create_debug_session_py(
     };
 
     Ok(PyDebugSession {
-        output,
         setup_log: captured_logs,
-        channels: channels_urls,
+        channels: output.build_configuration.channels.clone(),
+        multichannels: output.build_configuration.multichannels.clone(),
+        output,
         tool_config,
     })
 }

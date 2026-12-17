@@ -6,11 +6,17 @@ use clap::{Parser, ValueEnum, builder::ArgPredicate, crate_version};
 use clap_complete::{Generator, shells};
 use clap_complete_nushell::Nushell;
 use clap_verbosity_flag::{InfoLevel, Verbosity};
+use miette::IntoDiagnostic;
 use rattler_build_script::{SandboxArguments, SandboxConfiguration};
 use rattler_conda_types::{
-    NamedChannelOrUrl, Subdir, compression_level::CompressionLevel, package::CondaArchiveType,
+    ChannelSpecifier, MultiChannels, NamedChannelOrUrl, Subdir,
+    compression_level::CompressionLevel, package::CondaArchiveType,
 };
-use rattler_config::config::build::PackageFormatAndCompression;
+use rattler_config::config::{
+    build::PackageFormatAndCompression, concurrency::ConcurrencyConfig,
+    package_cache::PackageCacheConfig, proxy::ProxyConfig, repodata_config::RepodataConfig,
+    tls::TlsRootCerts,
+};
 use rattler_networking::mirror_middleware;
 #[cfg(feature = "s3")]
 use rattler_networking::s3_middleware;
@@ -22,7 +28,10 @@ use url::Url;
 use crate::{
     config::Config,
     console_utils::{Color, LogStyle},
-    tool_configuration::{ContinueOnFailure, ParallelBuilds, SkipExisting, TestStrategy},
+    tool_configuration::{
+        self, Configuration, ConfigurationBuilder, ContinueOnFailure, ParallelBuilds, SkipExisting,
+        TestStrategy,
+    },
 };
 #[cfg(feature = "recipe-generation")]
 use rattler_build_recipe_generator::GenerateRecipeOpts;
@@ -191,9 +200,12 @@ pub struct DebugSetupOpts {
     #[arg(long)]
     pub build_platform: Option<Subdir>,
 
-    /// Channels to use when building
+    /// Channels to use when building.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// Name of the specific output to debug (only required when a recipe has
     /// multiple outputs)
@@ -269,9 +281,12 @@ pub struct DebugEnvAddOpts {
     #[arg(required = true)]
     pub specs: Vec<String>,
 
-    /// Channels to search for packages in
+    /// Channels to search for packages in.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// Work directory to use (reads from last build in rattler-build-log.txt if not specified)
     #[arg(long)]
@@ -475,6 +490,15 @@ pub struct CommonData {
     pub use_bz2: bool,
     pub use_sharded: bool,
     pub exclude_newer: Option<rattler_config::config::exclude_newer::ExcludeNewerConfig>,
+    pub package_cache: PackageCacheConfig,
+    pub tls_no_verify: bool,
+    pub tls_root_certs: Option<TlsRootCerts>,
+    pub proxy_config: ProxyConfig,
+    pub repodata_config: RepodataConfig,
+    pub concurrency: ConcurrencyConfig,
+    /// The multichannel definitions of the configuration, which channel names
+    /// are resolved against.
+    pub multichannels: MultiChannels,
 }
 
 impl CommonData {
@@ -528,7 +552,7 @@ impl CommonData {
             output_dir: output_dir.unwrap_or_else(|| PathBuf::from("./output")),
             experimental,
             v3,
-            auth_file,
+            auth_file: auth_file.or_else(|| config.authentication_override_file.clone()),
             #[cfg(feature = "s3")]
             s3_config,
             mirror_config,
@@ -538,7 +562,50 @@ impl CommonData {
             use_bz2,
             use_sharded,
             exclude_newer: config.exclude_newer.clone(),
+            package_cache: config.package_cache.clone(),
+            tls_no_verify: config.tls_no_verify.unwrap_or(false),
+            tls_root_certs: config.tls_root_certs,
+            proxy_config: config.proxy_config.clone(),
+            repodata_config: config.repodata_config.clone(),
+            concurrency: config.concurrency.clone(),
+            multichannels: config.multichannels.clone(),
         }
+    }
+
+    /// A tool configuration builder with the HTTP client, channel, repodata,
+    /// package cache, and concurrency settings of these options.
+    pub fn tool_config_builder(&self) -> miette::Result<ConfigurationBuilder> {
+        let proxies =
+            rattler_networking::proxy::proxies_from_config(&self.proxy_config).into_diagnostic()?;
+        let client = tool_configuration::reqwest_client_builder(
+            self.auth_file.clone(),
+            #[cfg(feature = "s3")]
+            self.s3_config.clone(),
+            self.mirror_config.clone(),
+            self.allow_insecure_host.clone(),
+        )
+        .into_diagnostic()?
+        .tls_no_verify(self.tls_no_verify)
+        .webpki_roots(self.tls_root_certs == Some(TlsRootCerts::Webpki))
+        .proxies(proxies)
+        .build();
+        // `downloads` has no unset state; treat its default as unset so the
+        // I/O concurrency limit keeps capping requests.
+        let max_concurrent_downloads = (self.concurrency.downloads
+            != ConcurrencyConfig::default().downloads)
+            .then_some(self.concurrency.downloads);
+
+        Ok(Configuration::builder()
+            .with_reqwest_client(client)
+            .with_channel_priority(self.channel_priority)
+            .with_allow_insecure_host(self.allow_insecure_host.clone())
+            .with_zstd_repodata_enabled(self.use_zstd)
+            .with_bz2_repodata_enabled(self.use_bz2)
+            .with_sharded_repodata_enabled(self.use_sharded)
+            .with_repodata_config(self.repodata_config.clone())
+            .with_package_cache_config(self.package_cache.clone())
+            .with_max_concurrent_downloads(max_concurrent_downloads)
+            .with_max_concurrent_solves(self.concurrency.solves))
     }
 
     /// Create from CLI options and config file
@@ -619,8 +686,11 @@ pub struct BuildOpts {
     pub host_platform: Option<Subdir>,
 
     /// Add a channel to search for dependencies in.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// Variant configuration files for the build.
     #[arg(short = 'm', long)]
@@ -904,6 +974,7 @@ impl PublishData {
         let to_channel = rattler_build_core::publish::resolve_channel_for_repodata(&opts.to);
 
         // Add the to channel as the first channel (highest priority)
+        let to_channel = ChannelSpecifier::Channel(to_channel);
         let channels = if let Some(mut channels) = build_opts.channels.take() {
             channels.insert(0, to_channel);
             Some(channels)
@@ -935,7 +1006,7 @@ pub struct BuildData {
     pub build_platform: Subdir,
     pub target_platform: Subdir,
     pub host_platform: Subdir,
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
     /// Whether `channels` was filled from the configuration file's
     /// `default-channels` rather than passed explicitly. Config channels are a
     /// fallback, so they lose against `channel_sources` from a variant config
@@ -981,7 +1052,7 @@ impl BuildData {
         build_platform: Option<Subdir>,
         target_platform: Option<Subdir>,
         host_platform: Option<Subdir>,
-        channels: Option<Vec<NamedChannelOrUrl>>,
+        channels: Option<Vec<ChannelSpecifier>>,
         variant_config: Option<Vec<PathBuf>>,
         variant_overrides: HashMap<String, Vec<String>>,
         ignore_recipe_variants: bool,
@@ -1074,9 +1145,12 @@ impl BuildData {
             opts.target_platform, // todo: read this from config as well
             opts.host_platform,
             opts.channels.or_else(|| {
-                config
-                    .as_ref()
-                    .and_then(|config| config.default_channels.clone())
+                config.as_ref().and_then(|config| {
+                    config
+                        .default_channels
+                        .clone()
+                        .map(|channels| channels.into_iter().map(Into::into).collect())
+                })
             }),
             opts.variant_config,
             opts.variant_overrides.into_iter().collect(),
@@ -1173,9 +1247,12 @@ fn parse_datetime(s: &str) -> Result<jiff::Timestamp, String> {
 /// Test options.
 #[derive(Parser)]
 pub struct TestOpts {
-    /// Channels to use when testing
+    /// Channels to use when testing.
+    /// A multichannel can be given by its name in the `multichannels`
+    /// configuration or inline as `NAME=CHANNEL,CHANNEL,...`; its channels
+    /// share one priority tier when solving.
     #[arg(short = 'c', long = "channel")]
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
 
     /// The package file or extracted package directory to test
     #[arg(short, long)]
@@ -1197,7 +1274,7 @@ pub struct TestOpts {
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
 pub struct TestData {
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
     pub package_file: PathBuf,
     pub compression_threads: Option<u32>,
     pub common: CommonData,
@@ -1221,7 +1298,7 @@ impl TestData {
     /// Create a new instance of `TestData`
     pub fn new(
         package_file: PathBuf,
-        channels: Option<Vec<NamedChannelOrUrl>>,
+        channels: Option<Vec<ChannelSpecifier>>,
         compression_threads: Option<u32>,
         test_index: Option<usize>,
         common: CommonData,
@@ -1322,7 +1399,7 @@ pub struct DebugData {
     /// Host platform for runtime dependencies
     pub host_platform: Subdir,
     /// List of channels to search for dependencies
-    pub channels: Option<Vec<NamedChannelOrUrl>>,
+    pub channels: Option<Vec<ChannelSpecifier>>,
     /// Common configuration options
     pub common: CommonData,
     /// Name of the specific output to debug (if recipe has multiple outputs)

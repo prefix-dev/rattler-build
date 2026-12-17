@@ -14,6 +14,7 @@ use rattler_conda_types::{ChannelUrl, MatchSpec, ParseStrictness, PrefixRecord};
 use crate::render::resolved_dependencies::RunExportsDownload;
 use crate::source::patch::apply_patch_custom;
 use crate::tool_configuration::Configuration;
+use crate::types::MultiChannelUrls;
 
 /// Result of running a debug build script.
 pub struct DebugRunResult {
@@ -466,6 +467,7 @@ pub async fn add_packages_to_prefix(
     prefix: &Path,
     specs: &[String],
     channels: &[ChannelUrl],
+    multichannels: &[MultiChannelUrls],
     tool_config: &Configuration,
     exclude_newer: Option<rattler_solve::ExcludeNewer>,
 ) -> miette::Result<()> {
@@ -516,6 +518,7 @@ pub async fn add_packages_to_prefix(
         &platform_with_vp,
         prefix,
         channels,
+        multichannels,
         tool_config,
         rattler_solve::ChannelPriority::Strict,
         rattler_solve::SolveStrategy::default(),

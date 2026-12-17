@@ -1,10 +1,13 @@
 import hashlib
+import http.server
 import json
 import os
 import platform
 import re
 import shutil
 import subprocess
+import threading
+import urllib.parse
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -2494,6 +2497,176 @@ def test_channel_sources_with_default_channels_config(
         "https://conda.anaconda.org/conda-forge/label/rust_dev",
         "https://conda.anaconda.org/conda-forge",
     ]
+
+
+@pytest.mark.parametrize(
+    "repodata_config, unwanted_suffixes",
+    [
+        ("", ()),
+        (
+            '[repodata-config]\ndisable-bzip2 = true\n[repodata-config."http://conda.invalid/channel"]\ndisable-zstd = true\ndisable-sharded = true\n',
+            (".zst", ".bz2"),
+        ),
+    ],
+)
+def test_proxy_and_repodata_config(
+    rattler_build: RattlerBuild,
+    tmp_path: Path,
+    repodata_config: str,
+    unwanted_suffixes: tuple[str, ...],
+):
+    # The channel host does not resolve, so the solve only succeeds when
+    # requests go through the configured proxy, which serves the channel.
+    # Only `noarch` exists; the platform subdir is missing, which is allowed.
+    noarch = tmp_path / "channel" / "noarch"
+    noarch.mkdir(parents=True)
+    package = "proxy-dep-1.0-0.tar.bz2"
+    record = {
+        "name": "proxy-dep",
+        "version": "1.0",
+        "build": "0",
+        "build_number": 0,
+        "depends": [],
+        "noarch": "generic",
+        "subdir": "noarch",
+    }
+    info = {"subdir": "noarch"}
+    (noarch / "repodata.json").write_text(
+        json.dumps({"info": info, "packages": {package: record}})
+    )
+    (noarch / "run_exports.json").write_text(
+        json.dumps({"info": info, "packages": {package: {"run_exports": {}}}})
+    )
+
+    requested = []
+
+    class ChannelProxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # A forward proxy receives the absolute URL as the request path.
+            url = urllib.parse.urlsplit(self.path)
+            requested.append(url.path)
+            file = noarch.parent / url.path.removeprefix("/channel/")
+            if url.netloc == "conda.invalid" and file.is_file():
+                data = file.read_bytes()
+                self.send_response(200)
+            else:
+                data = b""
+                self.send_response(404)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ChannelProxy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    recipe = tmp_path / "recipe" / "recipe.yaml"
+    recipe.parent.mkdir()
+    recipe.write_text(
+        "package:\n  name: proxy-test\n  version: '1.0'\n"
+        "requirements:\n  host:\n    - proxy-dep\n"
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[proxy-config]\nhttp = "http://127.0.0.1:{server.server_port}"\n'
+        + repodata_config
+    )
+
+    try:
+        output = rattler_build(
+            *rattler_build.build_args(
+                recipe.parent,
+                tmp_path / "output",
+                custom_channels=["http://conda.invalid/channel"],
+                extra_args=[
+                    "--render-only",
+                    "--with-solve",
+                    "--config-file",
+                    str(config),
+                ],
+            ),
+            # A cached probe for compressed variants would skip the requests.
+            env={**os.environ, "RATTLER_CACHE_DIR": str(tmp_path / "cache")},
+        )
+    finally:
+        server.shutdown()
+
+    host = json.loads(output)[0]["finalized_dependencies"]["host"]["resolved"]
+    assert [dep["name"] for dep in host] == ["proxy-dep"]
+    repodata = [path for path in requested if "/repodata" in path]
+    assert any(path.endswith("/noarch/repodata.json") for path in repodata)
+    if unwanted_suffixes:
+        assert not [p for p in repodata if p.endswith(unwanted_suffixes)], repodata
+    else:
+        # Without configuration the compressed variants are tried first.
+        assert any(path.endswith(".zst") for path in repodata), repodata
+
+
+def _foo_channel(path: Path, version: str) -> str:
+    """A local channel with a single noarch package `foo` at `version`."""
+    noarch = path / "noarch"
+    noarch.mkdir(parents=True)
+    (noarch / "repodata.json").write_text(
+        json.dumps(
+            {
+                "info": {"subdir": "noarch"},
+                "packages": {},
+                "packages.conda": {
+                    f"foo-{version}-0.conda": {
+                        "name": "foo",
+                        "version": version,
+                        "build": "0",
+                        "build_number": 0,
+                        "depends": [],
+                        "subdir": "noarch",
+                        # Known run exports spare downloading the package.
+                        "run_exports": {},
+                    }
+                },
+                "repodata_version": 1,
+            }
+        )
+    )
+    return path.as_uri()
+
+
+def test_multichannels(rattler_build: RattlerBuild, tmp_path: Path):
+    # With strict channel priority, `foo` comes from the first channel that has
+    # it, unless both channels belong to one multichannel and share a tier.
+    first = _foo_channel(tmp_path / "first", "1")
+    second = _foo_channel(tmp_path / "second", "2")
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    (recipe / "recipe.yaml").write_text(
+        "package:\n  name: multichannel-test\n  version: 0.1.0\n"
+        "build:\n  noarch: generic\n"
+        "requirements:\n  host:\n    - foo\n"
+    )
+    config = tmp_path / "config.toml"
+    config.write_text(f'[multichannels]\ngrouped = ["{first}", "{second}"]\n')
+
+    def solved_foo(*channels: str) -> tuple[str, list]:
+        output = rattler_build.render(
+            recipe,
+            tmp_path / "output",
+            with_solve=True,
+            custom_channels=list(channels),
+            extra_args=["--config-file", str(config)],
+        )[0]
+        [foo] = output["finalized_dependencies"]["host"]["resolved"]
+        return foo["version"], output["build_configuration"].get("multichannels", [])
+
+    grouped = [
+        {"name": "grouped", "channels": [first, second]},
+    ]
+    # A name defined in the configuration
+    assert solved_foo("grouped") == ("2", grouped)
+    # An inline multichannel
+    assert solved_foo(f"grouped={first},{second}") == ("2", grouped)
+    # The same channels without a multichannel
+    assert solved_foo(first, second) == ("1", [])
 
 
 def test_relative_file_loading(
