@@ -380,32 +380,82 @@ fn map_perl_license(licenses: &[String]) -> Option<String> {
     }
 }
 
+const METACPAN_API_BASE: &str = "https://fastapi.metacpan.org/v1";
+
 async fn fetch_cpan_metadata(
     opts: &CpanOpts,
     client: &reqwest::Client,
 ) -> miette::Result<CpanMetadata> {
-    // First, try to get the release information assuming it's a distribution name
-    let release_url = if let Some(version) = &opts.version {
-        format!(
-            "https://fastapi.metacpan.org/v1/release/{}/{}",
-            opts.package, version
-        )
-    } else {
-        format!("https://fastapi.metacpan.org/v1/release/{}", opts.package)
-    };
+    fetch_cpan_metadata_from_base(opts, client, METACPAN_API_BASE).await
+}
 
-    let release_response = client.get(&release_url).send().await.into_diagnostic()?;
+async fn fetch_release_by_distribution(
+    base_url: &str,
+    client: &reqwest::Client,
+    distribution: &str,
+    version: Option<&str>,
+) -> miette::Result<Option<CpanRelease>> {
+    if let Some(version) = version {
+        // MetaCPAN's `/v1/release/{author}/{release_name}` requires the PAUSE author ID,
+        // so look up a specific distribution version via `/v1/release/_search`.
+        let search_url = format!("{base_url}/release/_search");
+        let query = format!("distribution:\"{distribution}\" AND version:\"{version}\"");
+        let response = client
+            .get(&search_url)
+            .query(&[("q", query.as_str()), ("size", "1")])
+            .send()
+            .await
+            .into_diagnostic()?;
 
-    let release: CpanRelease = if release_response.status().is_success() {
-        release_response
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+
+        let search_response: MetaCpanResponse<CpanRelease> = response
             .json()
             .await
             .into_diagnostic()
-            .wrap_err("Failed to parse release response")?
+            .wrap_err("Failed to parse release search response")?;
+
+        Ok(search_response
+            .hits
+            .hits
+            .into_iter()
+            .next()
+            .map(|hit| hit.source))
+    } else {
+        let release_url = format!("{base_url}/release/{distribution}");
+        let response = client.get(&release_url).send().await.into_diagnostic()?;
+
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+
+        let release: CpanRelease = response
+            .json()
+            .await
+            .into_diagnostic()
+            .wrap_err("Failed to parse release response")?;
+
+        Ok(Some(release))
+    }
+}
+
+async fn fetch_cpan_metadata_from_base(
+    opts: &CpanOpts,
+    client: &reqwest::Client,
+    base_url: &str,
+) -> miette::Result<CpanMetadata> {
+    // First, try to get the release information assuming it's a distribution name
+    let release: CpanRelease = if let Some(release) =
+        fetch_release_by_distribution(base_url, client, &opts.package, opts.version.as_deref())
+            .await?
+    {
+        release
     } else {
         // If release lookup failed, it might be a module name instead of distribution name
         // Try to find the distribution that contains this module
-        let module_url = format!("https://fastapi.metacpan.org/v1/module/{}", opts.package);
+        let module_url = format!("{base_url}/module/{}", opts.package);
         let module_response = client
             .get(&module_url)
             .send()
@@ -432,34 +482,38 @@ async fn fetch_cpan_metadata(
             .and_then(|d| d.as_str())
             .ok_or_else(|| miette::miette!("Module response missing distribution field"))?;
 
-        // Now fetch the release using the correct distribution name
-        let dist_release_url = if let Some(version) = &opts.version {
-            format!(
-                "https://fastapi.metacpan.org/v1/release/{}/{}",
-                distribution_name, version
-            )
+        // Now fetch the release using the resolved distribution name (skip if unchanged)
+        let resolved_release = if distribution_name == opts.package {
+            None
         } else {
-            format!(
-                "https://fastapi.metacpan.org/v1/release/{}",
-                distribution_name
+            fetch_release_by_distribution(
+                base_url,
+                client,
+                distribution_name,
+                opts.version.as_deref(),
             )
+            .await?
         };
 
-        client
-            .get(&dist_release_url)
-            .send()
-            .await
-            .into_diagnostic()
-            .wrap_err("Failed to fetch release information for distribution")?
-            .json()
-            .await
-            .into_diagnostic()
-            .wrap_err("Failed to parse distribution release response")?
+        resolved_release.ok_or_else(|| {
+            if let Some(version) = &opts.version {
+                miette::miette!(
+                    "Cannot find release '{}' version '{}' on MetaCPAN.",
+                    distribution_name,
+                    version
+                )
+            } else {
+                miette::miette!(
+                    "Cannot find release for distribution '{}' on MetaCPAN.",
+                    distribution_name
+                )
+            }
+        })?
     };
 
     // Get modules in this distribution
     let modules_url = format!(
-        "https://fastapi.metacpan.org/v1/module/_search?q=distribution:{}",
+        "{base_url}/module/_search?q=distribution:{}",
         release.distribution
     );
 
@@ -738,5 +792,130 @@ mod tests {
             assert_eq!(recipe.package.name, "perl-dbi");
             assert!(!recipe.requirements.run.is_empty());
         }
+    }
+
+    async fn spawn_mock_metacpan() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("");
+
+                    let (status, body) = if path.starts_with("/v1/release/_search?") {
+                        let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+                        let decoded: String = url::form_urlencoded::parse(query.as_bytes())
+                            .find(|(k, _)| k == "q")
+                            .map(|(_, v)| v.into_owned())
+                            .unwrap_or_default();
+
+                        if decoded.contains("DBI") && decoded.contains("1.643") {
+                            (
+                                "200 OK",
+                                r#"{"hits":{"total":1,"hits":[{"_source":{"version":"1.643","status":"cpan","archive":"DBI-1.643.tar.gz","download_url":"https://cpan.metacpan.org/authors/id/T/TI/TIMB/DBI-1.643.tar.gz","checksum_sha256":null,"checksum_md5":null,"date":"2020-01-24T17:19:16","author":"TIMB","distribution":"DBI","name":"DBI-1.643","main_module":"DBI","abstract":"Database independent interface for Perl","license":["perl_5"],"metadata":null,"resources":null,"dependency":[]}}]}}"#,
+                            )
+                        } else if decoded.contains("DBD-SQLite") && decoded.contains("1.74") {
+                            (
+                                "200 OK",
+                                r#"{"hits":{"total":1,"hits":[{"_source":{"version":"1.74","status":"cpan","archive":"DBD-SQLite-1.74.tar.gz","download_url":"https://cpan.metacpan.org/authors/id/I/IS/ISHIGAKI/DBD-SQLite-1.74.tar.gz","checksum_sha256":null,"checksum_md5":null,"date":"2023-08-29T00:00:00","author":"ISHIGAKI","distribution":"DBD-SQLite","name":"DBD-SQLite-1.74","main_module":"DBD::SQLite","abstract":"Self Contained SQLite RDBMS in a DBI Driver","license":["perl_5"],"metadata":null,"resources":null,"dependency":[]}}]}}"#,
+                            )
+                        } else {
+                            ("200 OK", r#"{"hits":{"total":0,"hits":[]}}"#)
+                        }
+                    } else if path == "/v1/module/DBI" {
+                        ("200 OK", r#"{"distribution":"DBI"}"#)
+                    } else if path == "/v1/module/DBD::SQLite" {
+                        ("200 OK", r#"{"distribution":"DBD-SQLite"}"#)
+                    } else if path.starts_with("/v1/module/_search?") {
+                        ("200 OK", r#"{"hits":{"total":0,"hits":[]}}"#)
+                    } else if path.starts_with("/v1/release/") {
+                        // MetaCPAN v1 answers /v1/release/{distribution}/{version} with
+                        // 200 and a null release instead of the requested release
+                        ("200 OK", r#"{"release":null,"took":1,"total":0}"#)
+                    } else {
+                        ("404 Not Found", r#"{"code":404,"message":"Not found"}"#)
+                    };
+
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+
+        format!("http://{addr}/v1")
+    }
+
+    #[tokio::test]
+    async fn test_fetch_cpan_metadata_with_version_distribution() {
+        let base_url = spawn_mock_metacpan().await;
+        let client = reqwest::Client::new();
+        let opts = CpanOpts {
+            package: "DBI".to_string(),
+            version: Some("1.643".to_string()),
+            write: false,
+            tree: false,
+        };
+
+        let metadata = fetch_cpan_metadata_from_base(&opts, &client, &base_url)
+            .await
+            .expect("should resolve distribution release by version via _search");
+        assert_eq!(metadata.release.distribution, "DBI");
+        assert_eq!(metadata.release.version, "1.643");
+    }
+
+    #[tokio::test]
+    async fn test_fetch_cpan_metadata_with_version_module() {
+        let base_url = spawn_mock_metacpan().await;
+        let client = reqwest::Client::new();
+        let opts = CpanOpts {
+            package: "DBD::SQLite".to_string(),
+            version: Some("1.74".to_string()),
+            write: false,
+            tree: false,
+        };
+
+        let metadata = fetch_cpan_metadata_from_base(&opts, &client, &base_url)
+            .await
+            .expect("should resolve module to distribution and fetch release by version");
+        assert_eq!(metadata.release.distribution, "DBD-SQLite");
+        assert_eq!(metadata.release.version, "1.74");
+    }
+
+    #[tokio::test]
+    async fn test_fetch_cpan_metadata_with_missing_version() {
+        let base_url = spawn_mock_metacpan().await;
+        let client = reqwest::Client::new();
+        let opts = CpanOpts {
+            package: "DBI".to_string(),
+            version: Some("9.999".to_string()),
+            write: false,
+            tree: false,
+        };
+
+        let err = fetch_cpan_metadata_from_base(&opts, &client, &base_url)
+            .await
+            .expect_err("should fail when version does not exist");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("9.999"),
+            "error should mention the missing version, got: {msg}"
+        );
     }
 }
