@@ -57,7 +57,7 @@ mod test {
                         jiff::Timestamp::from_second(123123).unwrap(),
                     )),
                     track_features: vec![],
-                    version: VersionWithSource::from_str("1.2.3").unwrap(),
+                    version: VersionWithSource::from_str("1.2.3", ParseStrictness::Strict).unwrap(),
                     purls: None,
                     run_exports: None,
                     python_site_packages_path: None,

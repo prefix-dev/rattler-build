@@ -57,7 +57,7 @@ fn match_spec_for_identifier(identifier: &ArchiveIdentifier) -> Result<MatchSpec
     // string re-parse could introduce.
     let name = PackageName::try_from(identifier.name.as_str())
         .map_err(|e| TestError::MatchSpecParse(e.to_string()))?;
-    let version = Version::from_str(&identifier.version)
+    let version = Version::from_str(&identifier.version, ParseStrictness::Strict)
         .map_err(|e| TestError::MatchSpecParse(e.to_string()))?;
 
     Ok(MatchSpec {
@@ -1543,7 +1543,7 @@ mod tests {
         );
 
         // The version must equal `3.7_` exactly, not be truncated to `3.7`.
-        let expected_version = Version::from_str("3.7_").unwrap();
+        let expected_version = Version::from_str("3.7_", ParseStrictness::Strict).unwrap();
         assert_eq!(
             spec.version,
             Some(VersionSpec::Exact(
@@ -1560,7 +1560,10 @@ mod tests {
 
         // Key regression point: `3.7_` and `3.7` are different versions; the
         // trailing underscore must not be dropped.
-        assert_ne!(expected_version, Version::from_str("3.7").unwrap());
+        assert_ne!(
+            expected_version,
+            Version::from_str("3.7", ParseStrictness::Strict).unwrap()
+        );
     }
 
     /// Same trailing-underscore bug, but with a letter before the underscore
@@ -1579,7 +1582,7 @@ mod tests {
         let spec = match_spec_for_identifier(&identifier).expect("should build a MatchSpec");
 
         // The version must equal `3.7a_` exactly, not be truncated to `3.7a`.
-        let expected_version = Version::from_str("3.7a_").unwrap();
+        let expected_version = Version::from_str("3.7a_", ParseStrictness::Strict).unwrap();
         assert_eq!(
             spec.version,
             Some(VersionSpec::Exact(
@@ -1596,7 +1599,10 @@ mod tests {
 
         // `3.7a_` and `3.7a` are different versions; the trailing underscore
         // must not be dropped.
-        assert_ne!(expected_version, Version::from_str("3.7a").unwrap());
+        assert_ne!(
+            expected_version,
+            Version::from_str("3.7a", ParseStrictness::Strict).unwrap()
+        );
     }
 
     /// Directly compares the old "string round-trip parse" path against the new
@@ -1623,7 +1629,7 @@ mod tests {
             legacy.version,
             Some(VersionSpec::Exact(
                 EqualityOperator::Equals,
-                Version::from_str("3.7_").unwrap()
+                Version::from_str("3.7_", ParseStrictness::Strict).unwrap()
             )),
             "the trailing underscore must be kept as part of the version"
         );
@@ -1644,7 +1650,7 @@ mod tests {
             fixed.version,
             Some(VersionSpec::Exact(
                 EqualityOperator::Equals,
-                Version::from_str("3.7_").unwrap()
+                Version::from_str("3.7_", ParseStrictness::Strict).unwrap()
             ))
         );
         assert_eq!(fixed.build, Some(StringMatcher::Exact(build.to_string())));
@@ -1669,7 +1675,7 @@ mod tests {
             spec.version,
             Some(VersionSpec::Exact(
                 EqualityOperator::Equals,
-                Version::from_str("3.12.1").unwrap()
+                Version::from_str("3.12.1", ParseStrictness::Strict).unwrap()
             ))
         );
         assert_eq!(

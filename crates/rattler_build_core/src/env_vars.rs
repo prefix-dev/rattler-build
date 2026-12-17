@@ -646,6 +646,7 @@ pub fn env_vars_from_variant(
 #[cfg(test)]
 mod test {
     use super::*;
+    use rattler_conda_types::ParseStrictness;
 
     #[test]
     fn python_vars_use_site_packages_path_from_repodata() {
@@ -717,8 +718,7 @@ mod test {
 
     #[test]
     fn structured_versions_reduce_to_major_minor() {
-        use std::str::FromStr;
-        let version = |v: &str| Version::from_str(v).unwrap();
+        let version = |v: &str| Version::from_str(v, ParseStrictness::Strict).unwrap();
         assert_eq!(version_major_minor(&version("3.13.1")), "3.13");
         // The epoch is not a segment.
         assert_eq!(version_major_minor(&version("1!2.3.4")), "2.3");
