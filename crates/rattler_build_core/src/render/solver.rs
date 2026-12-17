@@ -1,12 +1,7 @@
 use std::{future::IntoFuture, path::Path};
 use tracing::Instrument;
 
-use crate::{
-    metadata::PlatformWithVirtualPackages,
-    packaging::Files,
-    tool_configuration,
-    types::{MultiChannelUrls, gateway_sources},
-};
+use crate::{metadata::PlatformWithVirtualPackages, packaging::Files, tool_configuration};
 use comfy_table::Table;
 use console::style;
 use futures::FutureExt;
@@ -15,9 +10,9 @@ use itertools::Itertools;
 use miette::{IntoDiagnostic, WrapErr};
 use rattler::install::{DefaultProgressFormatter, IndicatifReporter, Installer};
 use rattler_conda_types::{
-    ChannelNoticeLevel, ChannelUrl, MatchSpec, PrefixRecord, RepoDataRecord, Subdir,
+    ChannelNoticeLevel, ChannelOrMultiChannel, MatchSpec, PrefixRecord, RepoDataRecord, Subdir,
 };
-use rattler_repodata_gateway::ChannelNoticeResult;
+use rattler_repodata_gateway::{ChannelNoticeResult, Source};
 use rattler_solve::{
     ChannelPriority, ChannelRepoData, ExcludeNewer, SolveStrategy, SolverImpl, SolverTask,
     resolvo::Solver,
@@ -68,8 +63,7 @@ pub async fn solve_environment(
     name: &str,
     specs: &[MatchSpec],
     target_platform: &PlatformWithVirtualPackages,
-    channels: &[ChannelUrl],
-    multichannels: &[MultiChannelUrls],
+    channels: &[ChannelOrMultiChannel],
     tool_configuration: &tool_configuration::Configuration,
     channel_priority: ChannelPriority,
     solve_strategy: SolveStrategy,
@@ -86,17 +80,19 @@ pub async fn solve_environment(
             style(vp_string).dim()
         );
         tracing::info!("  Channels: ");
-        for channel in channels {
-            let name = tool_configuration
-                .channel_config
-                .canonical_name(channel.url());
-            match multichannels.iter().find(|m| m.channels.contains(channel)) {
-                Some(multi_channel) => tracing::info!(
-                    "   - {} {}",
-                    name,
-                    style(format!("(multichannel {})", multi_channel.name)).dim()
-                ),
-                None => tracing::info!("   - {}", name),
+        for tier in channels {
+            for channel in tier.channels() {
+                let name = tool_configuration
+                    .channel_config
+                    .canonical_name(channel.base_url.url());
+                match tier.multi_channel_name() {
+                    Some(group) => tracing::info!(
+                        "   - {} {}",
+                        name,
+                        style(format!("(multichannel {group})")).dim()
+                    ),
+                    None => tracing::info!("   - {}", name),
+                }
             }
         }
         tracing::info!("  Specs:");
@@ -106,7 +102,6 @@ pub async fn solve_environment(
 
         let repo_data = load_repodatas(
             channels,
-            multichannels,
             target_platform.platform,
             specs,
             tool_configuration,
@@ -160,8 +155,7 @@ pub async fn create_environment(
     specs: &[MatchSpec],
     target_platform: &PlatformWithVirtualPackages,
     target_prefix: &Path,
-    channels: &[ChannelUrl],
-    multichannels: &[MultiChannelUrls],
+    channels: &[ChannelOrMultiChannel],
     tool_configuration: &tool_configuration::Configuration,
     channel_priority: ChannelPriority,
     solve_strategy: SolveStrategy,
@@ -172,7 +166,6 @@ pub async fn create_environment(
         specs,
         target_platform,
         channels,
-        multichannels,
         tool_configuration,
         channel_priority,
         solve_strategy,
@@ -217,15 +210,21 @@ fn display_channel_notices(
 }
 
 /// Load repodata from channels. Only includes necessary records for platform &
-/// specs. The channels of each of `multichannels` are queried as one group.
+/// specs. Each multichannel is queried as one priority tier.
 pub async fn load_repodatas(
-    channels: &[ChannelUrl],
-    multichannels: &[MultiChannelUrls],
+    channels: &[ChannelOrMultiChannel],
     target_platform: Subdir,
     specs: &[MatchSpec],
     tool_configuration: &tool_configuration::Configuration,
 ) -> miette::Result<Vec<rattler_repodata_gateway::RepoData>> {
-    let sources = gateway_sources(channels, multichannels);
+    // Callers can prepend local output channels after resolving the user's list.
+    crate::types::validate_channels(channels).into_diagnostic()?;
+    let sources = channels
+        .iter()
+        .cloned()
+        .map(Source::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .into_diagnostic()?;
 
     let result = tool_configuration
         .repodata_gateway
@@ -373,7 +372,7 @@ pub async fn install_packages(
 
 #[cfg(test)]
 mod tests {
-    use rattler_conda_types::{Channel, ChannelNotice};
+    use rattler_conda_types::{Channel, ChannelNotice, ChannelUrl};
 
     use super::*;
 
@@ -418,15 +417,9 @@ mod tests {
             name: rattler_conda_types::PackageNameMatcher::Exact("demo".parse().unwrap()),
             ..Default::default()
         };
-        load_repodatas(
-            &[channel.base_url],
-            &[],
-            Subdir::Linux64,
-            &[spec],
-            &configuration,
-        )
-        .await
-        .unwrap();
+        load_repodatas(&[channel.into()], Subdir::Linux64, &[spec], &configuration)
+            .await
+            .unwrap();
 
         assert_eq!(
             configuration

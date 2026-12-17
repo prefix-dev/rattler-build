@@ -226,8 +226,8 @@ pub fn create_prefix_placeholder(
     }))
 }
 
-/// Clean credentials out of a channel url and return the string representation
-pub fn clean_url(url: &ChannelUrl) -> String {
+/// Remove credentials and conda tokens from a channel URL.
+pub fn clean_url(url: &ChannelUrl) -> Url {
     let mut url: Url = url.url().clone().into();
     // remove credentials from the url
     url.set_username("").ok();
@@ -244,7 +244,7 @@ pub fn clean_url(url: &ChannelUrl) -> String {
         url.set_path(&new_path);
     }
 
-    url.to_string()
+    url
 }
 
 impl Output {
@@ -313,7 +313,8 @@ impl Output {
                 .build_configuration
                 .channels
                 .iter()
-                .map(clean_url)
+                .flat_map(|tier| tier.channels())
+                .map(|channel| clean_url(&channel.base_url).to_string())
                 .collect(),
             extra,
         }
@@ -690,13 +691,13 @@ mod test {
     fn test_clean_url() {
         let url = ChannelUrl::from(Url::parse("https://example.com/t/TOKEN/conda-forge").unwrap());
         let cleaned_url = clean_url(&url);
-        assert_eq!(cleaned_url, "https://example.com/conda-forge/");
+        assert_eq!(cleaned_url.as_str(), "https://example.com/conda-forge/");
 
         // user+password@host
         let url =
             ChannelUrl::from(Url::parse("https://user:password@foobar.com/mychannel").unwrap());
         let cleaned_url = clean_url(&url);
-        assert_eq!(cleaned_url, "https://foobar.com/mychannel/");
+        assert_eq!(cleaned_url.as_str(), "https://foobar.com/mychannel/");
     }
 
     #[cfg(unix)]

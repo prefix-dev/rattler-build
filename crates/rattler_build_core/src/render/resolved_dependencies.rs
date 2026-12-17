@@ -10,8 +10,8 @@ use rattler::install::Placement;
 use rattler_build_recipe::stage1::{Dependency, Requirements};
 use rattler_build_types::{PinArgs, PinError};
 use rattler_conda_types::{
-    ChannelUrl, MatchSpec, NamelessMatchSpec, PackageName, PackageNameMatcher, PackageRecord,
-    RepoDataRecord, Subdir, package::RunExportsJson,
+    ChannelOrMultiChannel, MatchSpec, NamelessMatchSpec, PackageName, PackageNameMatcher,
+    PackageRecord, RepoDataRecord, Subdir, package::RunExportsJson,
 };
 use rattler_repodata_gateway::{Gateway, RunExportExtractorError, RunExportsReporter};
 use serde::{Deserialize, Serialize};
@@ -812,7 +812,7 @@ fn render_run_exports(
 pub(crate) async fn resolve_dependencies(
     requirements: &Requirements,
     output: &Output,
-    channels: &[ChannelUrl],
+    channels: &[ChannelOrMultiChannel],
     tool_configuration: &tool_configuration::Configuration,
     download_missing_run_exports: RunExportsDownload,
 ) -> Result<FinalizedDependencies, ResolveError> {
@@ -881,7 +881,6 @@ pub(crate) async fn resolve_dependencies(
             &match_specs,
             &output.build_configuration.build_platform,
             channels,
-            &output.build_configuration.multichannels,
             tool_configuration,
             output.build_configuration.channel_priority,
             output.build_configuration.solve_strategy,
@@ -973,7 +972,6 @@ pub(crate) async fn resolve_dependencies(
             &match_specs,
             &output.build_configuration.host_platform,
             channels,
-            &output.build_configuration.multichannels,
             tool_configuration,
             output.build_configuration.channel_priority,
             output.build_configuration.solve_strategy,

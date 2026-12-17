@@ -187,7 +187,7 @@ pub async fn debug_env_add(
         true,
         true,
     );
-    let (channels, multichannels) = rattler_build::types::resolve_channels(
+    let channels = rattler_build::types::resolve_channels(
         channel_specs,
         &common.multichannels,
         &channel_config,
@@ -207,7 +207,6 @@ pub async fn debug_env_add(
         &target_prefix,
         &opts.specs,
         &channels,
-        &multichannels,
         &tool_config,
         None,
     )

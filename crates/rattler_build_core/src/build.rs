@@ -125,17 +125,14 @@ pub async fn skip_existing(
         vec![
             Channel::try_from_directory(output_dir)
                 .expect("could not create channel from directory")
-                .base_url,
+                .into(),
         ]
     } else {
         all_channels
     };
 
-    // Grouping channels into multichannels does not change which packages
-    // exist, so the channels are queried individually.
     let existing = load_repodatas(
         &channels,
-        &[],
         first_output.host_platform().platform,
         &match_specs,
         tool_configuration,

@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use ::rattler_build::types::MultiChannelUrls;
 use ::rattler_build::{
     debug as core_debug, metadata::Output, source::create_patch, tool_configuration::Configuration,
 };
 use pyo3::prelude::*;
 use rattler_build_script::EnvironmentIsolation;
-use rattler_conda_types::{ChannelSpecifier, ChannelUrl, MultiChannels};
+use rattler_conda_types::{ChannelSpecifier, MultiChannels};
 
 use crate::build::output_from_rendered_variant;
 use crate::error::RattlerBuildError;
@@ -23,8 +22,6 @@ use crate::tracing_subscriber;
 pub struct PyDebugSession {
     output: Output,
     setup_log: Vec<String>,
-    channels: Vec<ChannelUrl>,
-    multichannels: Vec<MultiChannelUrls>,
     tool_config: Configuration,
 }
 
@@ -147,7 +144,7 @@ impl PyDebugSession {
             }
         };
 
-        let (channels, multichannels) = if let Some(ch) = channels {
+        let channels = if let Some(ch) = channels {
             let specs = ch
                 .iter()
                 .map(|c| {
@@ -162,7 +159,7 @@ impl PyDebugSession {
             )
             .map_err(|e| RattlerBuildError::Other(format!("channel error: {}", e)))?
         } else {
-            (self.channels.clone(), self.multichannels.clone())
+            self.output.build_configuration.channels.clone()
         };
 
         run_async_task(async {
@@ -171,7 +168,6 @@ impl PyDebugSession {
                 prefix_dir,
                 &specs,
                 &channels,
-                &multichannels,
                 &self.tool_config,
                 self.output
                     .build_configuration
@@ -323,8 +319,6 @@ pub fn create_debug_session_py(
 
     Ok(PyDebugSession {
         setup_log: captured_logs,
-        channels: output.build_configuration.channels.clone(),
-        multichannels: output.build_configuration.multichannels.clone(),
         output,
         tool_config,
     })

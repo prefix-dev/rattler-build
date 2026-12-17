@@ -61,6 +61,9 @@ rattler-build build -c defaults=https://repo.anaconda.com/pkgs/main,https://repo
 
 When several configuration files define a multichannel with the same name, the definition of the later file replaces the earlier one.
 
+Request each multichannel only once per command.
+A member of a requested multichannel cannot also appear on its own or in another requested group, even if one entry uses a name and the other its URL.
+
 ## Exclude newer packages
 
 Set `exclude-newer` to exclude recently published packages when resolving dependencies for builds, publishing, tests, and debug setup:
