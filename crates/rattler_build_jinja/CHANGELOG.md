@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.30](https://github.com/prefix-dev/rattler-build/compare/rattler_build_jinja-v0.1.29...rattler_build_jinja-v0.1.30) - 2026-12-17
+
+### Fixed
+
+- update rattler to 0.56 and accept dashed variant versions in `match` ([#3031](https://github.com/prefix-dev/rattler-build/pull/3031))
+
 ## [0.1.29](https://github.com/prefix-dev/rattler-build/compare/rattler_build_jinja-v0.1.28...rattler_build_jinja-v0.1.29) - 2026-12-16
 
 ### Other
