@@ -36,6 +36,93 @@ pub struct UrlSourceElement {
     pub sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub md5: Option<String>,
+    #[serde_as(as = "OneOrMany<_, PreferOne>")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attestations: Vec<AttestationConfig>,
+}
+
+/// A single `source.attestations` entry.
+#[derive(Default, Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct AttestationConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bundle_url: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub publishers: Vec<Publisher>,
+}
+
+/// A publisher identity inside an attestation config, either the shorthand
+/// `provider:owner/repo[@ref]` form or the mapping form.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Publisher {
+    Short(String),
+    Detailed(Box<DetailedPublisher>),
+}
+
+/// The mapping form of a publisher, used when an `environment` must be pinned
+/// as well.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct DetailedPublisher {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gitlab: Option<String>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub ref_constraint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+}
+
+impl Publisher {
+    /// Build a publisher from a discovered identity. The shorthand form is
+    /// used unless an `environment` is present, which only the mapping form
+    /// can express.
+    pub fn pinned(
+        provider: &str,
+        owner: &str,
+        repo: &str,
+        ref_constraint: Option<String>,
+        repository_id: Option<String>,
+        owner_id: Option<String>,
+        environment: Option<String>,
+    ) -> Self {
+        if environment.is_none() {
+            let mut value = String::new();
+            value.push_str(provider);
+            value.push(':');
+            value.push_str(owner);
+            if let Some(id) = &owner_id {
+                value.push('(');
+                value.push_str(id);
+                value.push(')');
+            }
+            value.push('/');
+            value.push_str(repo);
+            if let Some(id) = &repository_id {
+                value.push('(');
+                value.push_str(id);
+                value.push(')');
+            }
+            if let Some(ref_constraint) = &ref_constraint {
+                value.push('@');
+                value.push_str(ref_constraint);
+            }
+            Self::Short(value)
+        } else {
+            Self::Detailed(Box::new(DetailedPublisher {
+                github: (provider == "github").then(|| format!("{owner}/{repo}")),
+                gitlab: (provider == "gitlab").then(|| format!("{owner}/{repo}")),
+                ref_constraint,
+                repository_id,
+                owner_id,
+                environment,
+            }))
+        }
+    }
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -607,6 +694,7 @@ mod tests {
                 url: vec!["https://example.com/demo-${{ version }}.tar.gz".to_string()],
                 sha256: Some("abc".to_string()),
                 md5: None,
+                attestations: Vec::new(),
             }
             .into(),
         );
@@ -666,6 +754,58 @@ mod tests {
         recipe.extra = Extra::default();
         recipe.about.license_warning = None;
         insta::assert_snapshot!(recipe.to_string());
+    }
+
+    #[test]
+    fn emits_pinned_attestation_publishers() {
+        let element = UrlSourceElement {
+            url: vec![
+                "https://pypi.io/packages/source/f/flask/flask-${{ version }}.tar.gz".to_string(),
+            ],
+            sha256: Some("abc".to_string()),
+            md5: None,
+            attestations: vec![
+                AttestationConfig {
+                    bundle_url: None,
+                    publishers: vec![Publisher::pinned(
+                        "github",
+                        "pallets",
+                        "flask",
+                        Some("refs/tags/${{ version }}".to_string()),
+                        Some("596892".to_string()),
+                        Some("16748505".to_string()),
+                        None,
+                    )],
+                },
+                AttestationConfig {
+                    bundle_url: None,
+                    publishers: vec![Publisher::pinned(
+                        "gitlab",
+                        "org",
+                        "project",
+                        None,
+                        None,
+                        None,
+                        Some("release".to_string()),
+                    )],
+                },
+            ],
+        };
+
+        let yaml = serde_yaml::to_string(&element).unwrap();
+        let value: Value = serde_yaml::from_str(&yaml).unwrap();
+        let attestations = value["attestations"].as_sequence().unwrap();
+        assert_eq!(attestations.len(), 2);
+
+        let short = &attestations[0]["publishers"].as_sequence().unwrap()[0];
+        assert_eq!(
+            short.as_str(),
+            Some("github:pallets(16748505)/flask(596892)@refs/tags/${{ version }}")
+        );
+
+        let mapped = &attestations[1]["publishers"].as_sequence().unwrap()[0];
+        assert_eq!(mapped["gitlab"].as_str(), Some("org/project"));
+        assert_eq!(mapped["environment"].as_str(), Some("release"));
     }
 
     #[test]

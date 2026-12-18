@@ -411,6 +411,7 @@ fn rockspec_to_recipe(rockspec: &LuarocksRockspec) -> miette::Result<Recipe> {
             url: vec![rockspec.source.url.clone()],
             md5: rockspec.source.md5.clone(),
             sha256: rockspec.source.sha256.clone(),
+            attestations: Vec::new(),
         }
         .into()
     };
