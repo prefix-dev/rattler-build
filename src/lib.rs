@@ -540,7 +540,7 @@ pub async fn get_build_output(
                 ))])
         });
 
-        let (channels, multichannels) = resolve_channels(
+        let channels = resolve_channels(
             channels,
             &build_data.common.multichannels,
             &tool_config.channel_config,
@@ -578,7 +578,6 @@ pub async fn get_build_output(
                 .build()
                 .into_diagnostic()?,
                 channels,
-                multichannels,
                 channel_priority: tool_config.channel_priority,
                 solve_strategy: SolveStrategy::Highest,
                 timestamp,
@@ -664,7 +663,6 @@ async fn run_queued_tests(
                     .await
                     .into_diagnostic()
                     .context("failed to reindex output channel")?,
-                multichannels: output.build_configuration.multichannels.clone(),
                 channel_priority: tool_configuration.channel_priority,
                 solve_strategy: SolveStrategy::Highest,
                 tool_configuration: tool_configuration.clone(),
@@ -967,7 +965,7 @@ pub async fn run_test(
             .unwrap_or(vec![ChannelSpecifier::Channel(NamedChannelOrUrl::Name(
                 "conda-forge".to_string(),
             ))]);
-    let (channels, multichannels) = resolve_channels(
+    let channels = resolve_channels(
         channels,
         &test_data.common.multichannels,
         &tool_config.channel_config,
@@ -984,7 +982,6 @@ pub async fn run_test(
         keep_test_prefix: false,
         test_index: test_data.test_index,
         channels,
-        multichannels,
         channel_priority: tool_config.channel_priority,
         solve_strategy: SolveStrategy::Highest,
         tool_configuration: tool_config,

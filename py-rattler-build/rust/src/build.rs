@@ -176,7 +176,7 @@ pub(crate) fn output_from_rendered_variant(
 
     // No configuration is loaded here, so only inline multichannels
     // (`NAME=CHANNEL,CHANNEL,...`) group channels.
-    let (channels_urls, multichannels) = ::rattler_build::types::resolve_channels(
+    let channels = ::rattler_build::types::resolve_channels(
         channels.iter().cloned(),
         &MultiChannels::new(),
         &tool_config.channel_config,
@@ -217,8 +217,7 @@ pub(crate) fn output_from_rendered_variant(
             .no_build_id(no_build_id)
             .build()
             .map_err(|e| RattlerBuildError::Other(format!("directory setup error: {}", e)))?,
-            channels: channels_urls,
-            multichannels,
+            channels,
             channel_priority: tool_config.channel_priority,
             solve_strategy: SolveStrategy::Highest,
             timestamp,

@@ -9,10 +9,10 @@ use std::{
 use fs_err as fs;
 use fs_err::File;
 use indicatif::HumanBytes;
-use metadata::clean_url;
+pub(crate) use metadata::clean_url;
 use rattler_build_types::{GlobVec, LateBoundGlobVec};
 use rattler_conda_types::{
-    ChannelUrl, Subdir,
+    ChannelOrMultiChannel, Subdir,
     compression_level::CompressionLevel,
     package::{CondaArchiveType, FileMode, PackageFile, PathType, PathsJson},
 };
@@ -416,20 +416,14 @@ fn write_recipe_folder(
 
     let mut output_clean = output.clone();
     // clean URLs of any secrets or tokens
-    output_clean.build_configuration.channels = output_clean
-        .build_configuration
-        .channels
-        .iter()
-        .map(clean_url)
-        .map(|url| ChannelUrl::from(url.parse::<url::Url>().expect("url is valid")))
-        .collect();
-    for multi_channel in &mut output_clean.build_configuration.multichannels {
-        multi_channel.channels = multi_channel
-            .channels
-            .iter()
-            .map(clean_url)
-            .map(|url| ChannelUrl::from(url.parse::<url::Url>().expect("url is valid")))
-            .collect();
+    for tier in &mut output_clean.build_configuration.channels {
+        let members = match tier {
+            ChannelOrMultiChannel::Channel(channel) => std::slice::from_mut(channel),
+            ChannelOrMultiChannel::MultiChannel(group) => group.channels.as_mut_slice(),
+        };
+        for channel in members {
+            channel.base_url = clean_url(&channel.base_url).into();
+        }
     }
 
     // Write out the "rendered" recipe as well (the recipe with all the variables

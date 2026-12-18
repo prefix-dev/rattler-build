@@ -4,7 +4,7 @@ use std::{collections::BTreeSet, iter, path::PathBuf, str::FromStr};
 
 use jiff::Timestamp;
 use rattler_conda_types::{
-    Channel, ChannelUrl, GenericVirtualPackage, PackageName, Subdir, VersionWithSource,
+    Channel, ChannelOrMultiChannel, GenericVirtualPackage, PackageName, Subdir, VersionWithSource,
     compression_level::CompressionLevel,
     package::{CondaArchiveType, PathsJson},
 };
@@ -25,7 +25,8 @@ mod multichannel;
 pub use build_configuration::BuildConfiguration;
 pub use build_output::BuildOutput as Output;
 pub use directories::{Directories, ExecutionDirectories, padded_host_prefix};
-pub use multichannel::{MultiChannelUrls, gateway_sources, resolve_channels};
+pub(crate) use multichannel::validate as validate_channels;
+pub use multichannel::{ResolveChannelsError, resolve_channels};
 
 /// Settings when creating the package (compression etc.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -152,7 +153,7 @@ pub struct BuildSummary {
 pub async fn build_reindexed_channels(
     build_configuration: &BuildConfiguration,
     tool_configuration: &tool_configuration::Configuration,
-) -> Result<Vec<ChannelUrl>, std::io::Error> {
+) -> Result<Vec<ChannelOrMultiChannel>, std::io::Error> {
     let output_dir = &build_configuration.directories.output_dir;
 
     // If the output directory does not exist yet there are no locally built
@@ -198,7 +199,7 @@ pub async fn build_reindexed_channels(
         .await
         .map_err(std::io::Error::other)?;
 
-    Ok(iter::once(output_channel.base_url)
+    Ok(iter::once(output_channel.into())
         .chain(build_configuration.channels.iter().cloned())
         .collect())
 }

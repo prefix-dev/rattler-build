@@ -243,7 +243,7 @@ ignored values can still change the cache key if they change the rendered build
 plan, sources, or requirements. This means:
 
 - Different variants produce different staging caches
-- The staging build is only rerun when its relevant variant keys change
+- Changing a variant key unused by the staging build does not invalidate its cache
 - Inheriting packages can add their own variant dimensions (e.g. a `python`
   version) on top of the staging cache
 
@@ -252,6 +252,10 @@ For example, if a staging output depends on `libfoo` and `libfoo` has variants
 package that additionally depends on `python` expands the matrix further (one
 package per `libfoo` × `python` combination), but the staging cache is reused
 across `python` variants.
+
+The staging cache also depends on channel order, [multichannel](config.md#multichannels)
+grouping, channel priority, and solve strategy. For example, changing `-c a -c b`
+to `-c tools=a,b` can select a different build tool even though the URLs stay the same.
 
 ### Consistency checks
 
