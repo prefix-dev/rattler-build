@@ -56,11 +56,17 @@ pub(crate) fn validate(tiers: &[ChannelOrMultiChannel]) -> Result<(), ResolveCha
             }
         }
         for channel in tier.channels() {
-            if let Some(previous) = seen.insert(&channel.base_url, group)
+            // Packaging strips credentials and ChannelUrl serializes without
+            // trailing slashes. Distinct tiers must still be distinct on rebuild.
+            let mut url = crate::packaging::clean_url(&channel.base_url);
+            let key = url.as_str().trim_end_matches('/');
+            if let Some(previous) = seen.insert(key.to_owned(), group)
                 && let Some(name) = previous.or(group)
             {
+                url.set_query(None);
+                url.set_fragment(None);
                 return Err(ResolveChannelsError::Overlap(
-                    crate::packaging::clean_url(&channel.base_url).to_string(),
+                    url.to_string(),
                     name.to_owned(),
                 ));
             }
@@ -186,6 +192,32 @@ mod tests {
             resolve(&["g=a", "g=b"]),
             Err(ResolveChannelsError::RepeatedGroup(_))
         ));
+    }
+
+    #[test]
+    fn rejects_tiers_that_overlap_after_packaging() {
+        for (group, standalone) in [
+            (
+                "tools=https://user:password@example.org/a",
+                "https://example.org/a",
+            ),
+            (
+                "tools=https://example.org/t/TOKEN/a",
+                "https://example.org/a",
+            ),
+            ("tools=https://example.org/a//", "https://example.org/a"),
+            (
+                "tools=https://example.org/a/?key=value",
+                "https://example.org/a/?key=value",
+            ),
+        ] {
+            let err = resolve(&[group, standalone]).unwrap_err();
+            assert!(matches!(
+                err,
+                ResolveChannelsError::Overlap(url, name)
+                    if url == "https://example.org/a/" && name == "tools"
+            ));
+        }
     }
 
     #[test]
