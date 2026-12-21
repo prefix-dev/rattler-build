@@ -3,6 +3,7 @@
 import json
 import os
 import platform
+import tarfile
 from pathlib import Path
 from subprocess import STDOUT, CalledProcessError
 
@@ -11,7 +12,70 @@ import yaml
 from helpers import (
     RattlerBuild,
     get_extracted_package,
+    get_package,
 )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell commands")
+def test_staging_cache_tracks_multichannel_grouping(
+    rattler_build: RattlerBuild, tmp_path: Path
+):
+    recipe = tmp_path / "recipe.yaml"
+    channels = []
+    for version in (1, 2):
+        channel = tmp_path / f"channel-{version}"
+        recipe.write_text(
+            f"""
+schema_version: 1
+package:
+  name: staging-tool
+  version: "{version}"
+build:
+  script: echo {version} > "$PREFIX/version.txt"
+"""
+        )
+        rattler_build.build(
+            recipe, channel, extra_args=["--test=skip", "--no-include-recipe"]
+        )
+        channels.append(channel.as_uri())
+
+    recipe.write_text(
+        """
+schema_version: 1
+recipe:
+  name: demo
+  version: "1"
+outputs:
+  - staging:
+      name: compile
+    requirements:
+      build: [staging-tool]
+    build:
+      script: cat "$BUILD_PREFIX/version.txt" > "$PREFIX/selected.txt"
+  - package:
+      name: consumer
+      version: "1"
+    inherit: compile
+"""
+    )
+    output = tmp_path / "output"
+
+    def build(selected_channels: list[str]) -> bytes:
+        # Keep the host prefix stable so only the channel grouping changes.
+        rattler_build.build(
+            recipe,
+            output,
+            custom_channels=selected_channels,
+            extra_args=["--no-build-id", "--test=skip", "--no-include-recipe"],
+        )
+        with tarfile.open(get_package(output, "consumer")) as package:
+            marker = package.extractfile("selected.txt")
+            assert marker is not None
+            return marker.read().strip()
+
+    assert build(channels) == b"1"
+    assert build([f"tools={','.join(channels)}"]) == b"2"
+    assert build(channels) == b"1"
 
 
 def test_basic_staging(rattler_build: RattlerBuild, recipes: Path, tmp_path: Path):

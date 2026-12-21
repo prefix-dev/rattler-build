@@ -18,7 +18,7 @@ use rattler_build_script::{
 };
 use rattler_build_types::NormalizedKey;
 use rattler_conda_types::{
-    Channel, ChannelUrl, MatchSpec, PackageName, PackageNameMatcher, ParseStrictness,
+    Channel, ChannelOrMultiChannel, MatchSpec, PackageName, PackageNameMatcher, ParseStrictness,
     RepoDataRecord, StringMatcher, Subdir, Version, VersionSpec,
     compression_level::CompressionLevel,
     package::{ArchiveIdentifier, CondaArchiveIdentifier, IndexJson, PackageFile},
@@ -46,8 +46,7 @@ use rattler_cache::package_cache::PackageCacheLayer;
 
 use crate::{
     env_vars, metadata::PlatformWithVirtualPackages, render::solver::create_environment,
-    source::copy_dir::CopyDir, tool_configuration, types::MultiChannelUrls,
-    utils::remove_dir_all_force,
+    source::copy_dir::CopyDir, tool_configuration, utils::remove_dir_all_force,
 };
 
 /// Builds a `MatchSpec` that exactly matches the just-built artifact from its
@@ -335,10 +334,7 @@ pub struct TestConfiguration {
     pub test_index: Option<usize>,
     /// The channels to use for the test – do not forget to add the local build
     /// outputs channel if desired
-    pub channels: Vec<ChannelUrl>,
-    /// The multichannels among `channels`, whose channels share one priority
-    /// tier when solving
-    pub multichannels: Vec<MultiChannelUrls>,
+    pub channels: Vec<ChannelOrMultiChannel>,
     /// The channel priority that is used to resolve dependencies
     pub channel_priority: ChannelPriority,
     /// The solve strategy to use when resolving dependencies
@@ -602,15 +598,14 @@ pub async fn run_test(
     let package_folder = cache_metadata.path().to_path_buf();
 
     let test_channel = Channel::try_from_directory(tmp_repo.path())
-        .expect("could not create channel from directory")
-        .base_url;
+        .expect("could not create channel from directory");
     let exclude_newer = config.exclude_newer.clone().map(|policy| {
         // Only the artifacts explicitly copied into this temporary channel
         // bypass the global cutoff. Package overrides retain precedence.
-        policy.with_channel_cutoff(test_channel.url().as_str(), jiff::Timestamp::MAX)
+        policy.with_channel_cutoff(test_channel.base_url.url().as_str(), jiff::Timestamp::MAX)
     });
     let mut channels = config.channels.clone();
-    channels.insert(0, test_channel);
+    channels.insert(0, test_channel.into());
 
     let host_platform = config.host_platform.clone().unwrap_or_else(|| {
         if target_platform == Subdir::NoArch {
@@ -669,7 +664,6 @@ pub async fn run_test(
             &host_platform,
             &prefix,
             &config.channels,
-            &config.multichannels,
             &config.tool_configuration,
             config.channel_priority,
             config.solve_strategy,
@@ -890,7 +884,6 @@ async fn run_python_test_inner(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
-        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -991,7 +984,6 @@ async fn run_perl_test(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
-        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1069,7 +1061,6 @@ async fn run_commands_test(
             &config.current_platform,
             &build_prefix,
             &config.channels,
-            &config.multichannels,
             &config.tool_configuration,
             config.channel_priority,
             config.solve_strategy,
@@ -1101,7 +1092,6 @@ async fn run_commands_test(
         platform,
         &run_prefix,
         &config.channels,
-        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1189,7 +1179,6 @@ async fn run_downstream_test(
         &config.current_platform,
         prefix,
         &config.channels,
-        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1284,7 +1273,6 @@ async fn run_r_test(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
-        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1361,7 +1349,6 @@ async fn run_ruby_test(
             .unwrap_or(&config.current_platform),
         &test_prefix,
         &config.channels,
-        &config.multichannels,
         &config.tool_configuration,
         config.channel_priority,
         config.solve_strategy,
@@ -1458,7 +1445,6 @@ mod tests {
             keep_test_prefix: false,
             test_index: None,
             channels: Vec::new(),
-            multichannels: Vec::new(),
             channel_priority: ChannelPriority::Strict,
             solve_strategy: SolveStrategy::Highest,
             tool_configuration: tool_configuration::Configuration::builder()
@@ -1786,10 +1772,11 @@ mod tests {
                 },
                 keep_test_prefix: false,
                 test_index: None,
-                channels: vec![ChannelUrl::from(
-                    url::Url::from_directory_path(channel_dir.path()).unwrap(),
-                )],
-                multichannels: Vec::new(),
+                channels: vec![
+                    Channel::try_from_directory(channel_dir.path())
+                        .unwrap()
+                        .into(),
+                ],
                 channel_priority: ChannelPriority::Strict,
                 solve_strategy: SolveStrategy::Highest,
                 tool_configuration: tool_configuration::Configuration::builder()
