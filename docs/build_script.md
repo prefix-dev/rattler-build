@@ -641,6 +641,7 @@ Additionally, the following variables are forwarded from the environment:
 - `LOCALAPPDATA`
 - `LOGONSERVER`
 - `NUMBER_OF_PROCESSORS`
+- `OS`
 - `PATHEXT`
 - `ProgramData`
 - `ProgramFiles`

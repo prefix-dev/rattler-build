@@ -105,6 +105,7 @@ pub fn default_env_vars_build(
         "LOCALAPPDATA",
         "LOGONSERVER",
         "NUMBER_OF_PROCESSORS",
+        "OS",
         "PATHEXT",
         "ProgramData",
         "ProgramFiles",
@@ -173,6 +174,7 @@ mod test {
     fn build_vars_use_the_injected_runtime_environment() {
         let runtime = RuntimeEnv::for_test(Subdir::Win64)
             .with_var("vs140comntools", "C:\\VS140")
+            .with_var("OS", "Windows_NT")
             .with_var("BUILD", "injected-build");
         let vars = default_env_vars_build(&Subdir::Win64, &runtime);
 
@@ -180,6 +182,10 @@ mod test {
             vars.get("vs140comntools")
                 .and_then(|value| value.as_deref()),
             Some("C:\\VS140")
+        );
+        assert_eq!(
+            vars.get("OS").and_then(|value| value.as_deref()),
+            Some("Windows_NT")
         );
         assert_eq!(
             vars.get("BUILD").and_then(|value| value.as_deref()),
