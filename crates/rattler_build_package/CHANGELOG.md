@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.32](https://github.com/prefix-dev/rattler-build/compare/rattler_build_package-v0.1.31...rattler_build_package-v0.1.32) - 2026-12-21
+
+### Other
+
+- updated the following local packages: rattler_build_recipe
+
 ## [0.1.31](https://github.com/prefix-dev/rattler-build/compare/rattler_build_package-v0.1.30...rattler_build_package-v0.1.31) - 2026-12-17
 
 ### Other

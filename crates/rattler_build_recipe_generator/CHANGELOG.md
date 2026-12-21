@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.29](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe_generator-v0.1.28...rattler_build_recipe_generator-v0.1.29) - 2026-12-21
+
+### Fixed
+
+- *(generate-recipe)* handle PyPI extras as conda requirements ([#3006](https://github.com/prefix-dev/rattler-build/pull/3006))
+- List each R package once in CRAN recipes ([#3017](https://github.com/prefix-dev/rattler-build/pull/3017))
+
 ## [0.1.28](https://github.com/prefix-dev/rattler-build/compare/rattler_build_recipe_generator-v0.1.27...rattler_build_recipe_generator-v0.1.28) - 2026-12-17
 
 ### Other
