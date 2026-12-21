@@ -26,6 +26,8 @@ rattler-build generate-recipe pypi [OPTIONS] <PACKAGE>
 <br>**default**: `true`
 - <a id="arg---tree" href="#arg---tree">`--tree (-t)`</a>
 :  Whether to generate recipes for all dependencies
+- <a id="arg---add-attestations" href="#arg---add-attestations">`--add-attestations`</a>
+:  Add verified PyPI Sigstore attestation publishers to the generated recipe for build-time source verification
 - <a id="arg---pypi-index-url" href="#arg---pypi-index-url">`--pypi-index-url <PYPI_INDEX_URLS>`</a>
 :  Specify the PyPI index URL(s) to use for recipe generation
 <br>May be provided more than once.

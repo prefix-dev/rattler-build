@@ -20,6 +20,7 @@ The PyPI recipe generation supports additional flags:
 - `-w/--write` write the recipe to a folder
 - `-m/--use-mapping` use the conda-forge PyPI name mapping (defaults to true)
 - `-t/--tree` generate recipes for all dependencies
+- `--add-attestations` add verified PyPI Sigstore attestation publishers to the generated recipe for build-time source verification
 - `--pypi-index-url` specify one or more PyPI index URLs to use for recipe generation (comma-separated)
 
 The `--pypi-index-url` option allows you to use alternative PyPI mirrors or private PyPI repositories. You can specify multiple URLs, and the system will try each in order until one succeeds. This is especially useful for organizations with private packages or in environments with limited internet access. You can also set the `RATTLER_BUILD_PYPI_INDEX_URL` environment variable.

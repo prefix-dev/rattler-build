@@ -473,6 +473,7 @@ pub async fn generate_pypi_recipe(package: String, version: Option<String>) -> S
         write: false,
         use_mapping: true,
         tree: false,
+        add_attestations: false,
         pypi_index_urls: vec!["https://pypi.org/pypi".to_string()],
     };
 

@@ -240,6 +240,14 @@ source:
       - github:pallets/flask
 ```
 
+You can generate this block automatically for PyPI packages:
+
+```sh
+rattler-build generate-recipe pypi --add-attestations flask
+```
+
+The generator verifies the PyPI provenance before recording the publisher. If verification fails or no usable provenance is available, it omits `attestations` and prints a warning.
+
 ### GitHub release sources
 
 For an archive **uploaded as a GitHub release asset**, Rattler-Build queries the repository attestations API for a release attestation whose subject is the archive's SHA-256. No unstable attestation download ID or `bundle_url` is needed.

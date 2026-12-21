@@ -1,0 +1,52 @@
+---
+source: crates/rattler_build_recipe_generator/src/pypi.rs
+expression: recipe
+---
+schema_version: 1
+context:
+  version: 3.1.1
+  build_number: "0"
+package:
+  name: flask
+  version: "${{ version }}"
+source:
+  url: "https://files.pythonhosted.org/packages/source/f/flask/flask-${{ version }}.tar.gz"
+  sha256: 284c7b8f2f58cb737f0cf1c30fd7eaf0ccfcde196099d24ecede3fc2005aa59e
+  attestations:
+    publishers:
+      - "github:pallets(16748505)/flask(596892)@refs/tags/${{ version }}"
+build:
+  number: "${{ build_number }}"
+  noarch: python
+  script: "${{ PYTHON }} -m pip install ."
+  python:
+    entry_points:
+      - "flask = flask.cli:main"
+requirements:
+  host:
+    - python >=3.9
+    - flit-core <4
+    - pip
+  run:
+    - python >=3.9
+    - blinker >=1.9.0
+    - click >=8.1.3
+    - "importlib-metadata >=3.6.0 ;MARKER; python_version < \"3.10\""
+    - itsdangerous >=2.2.0
+    - jinja2 >=3.1.2
+    - markupsafe >=2.1.1
+    - werkzeug >=3.1.0
+    - "asgiref >=3.2 ;MARKER; extra == \"async\""
+    - "python-dotenv ;MARKER; extra == \"dotenv\""
+tests:
+  - python:
+      imports:
+        - Flask
+      pip_check: true
+about:
+  summary: A simple framework for building complex web applications.
+  description: "# Flask\n\nFlask is a lightweight [WSGI] web application framework. It is designed\nto make getting started quick and easy, with the ability to scale up to\ncomplex applications. It began as a simple wrapper around [Werkzeug]\nand [Jinja], and has become one of the most popular Python web\napplication frameworks.\n\nFlask offers suggestions, but doesn't enforce any dependencies or\nproject layout. It is up to the developer to choose the tools and\nlibraries they want to use. There are many extensions provided by the\ncommunity that make adding new functionality easy.\n\n[WSGI]: https://wsgi.readthedocs.io/\n[Werkzeug]: https://werkzeug.palletsprojects.com/\n[Jinja]: https://jinja.palletsprojects.com/\n\n## A Simple Example\n\n```python\n# save this as app.py\nfrom flask import Flask\n\napp = Flask(__name__)\n\n@app.route(\"/\")\ndef hello():\n    return \"Hello, World!\"\n```\n\n```\n$ flask run\n  * Running on http://127.0.0.1:5000/ (Press CTRL+C to quit)\n```\n\n## Donate\n\nThe Pallets organization develops and supports Flask and the libraries\nit uses. In order to grow the community of contributors and users, and\nallow the maintainers to devote more time to the projects, [please\ndonate today].\n\n[please donate today]: https://palletsprojects.com/donate\n\n## Contributing\n\nSee our [detailed contributing documentation][contrib] for many ways to\ncontribute, including reporting issues, requesting features, asking or answering\nquestions, and making PRs.\n\n[contrib]: https://palletsprojects.com/contributing/\n\n"
+  license: BSD-3-Clause
+  license_file:
+    - LICENSE.txt
+  documentation: "https://flask.palletsprojects.com/"

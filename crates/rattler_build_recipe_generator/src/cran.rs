@@ -747,6 +747,7 @@ fn package_info_to_recipe(
             url: cran_source_urls(mirror, &info.Package, &file_name),
             sha256: tarball.and_then(|tarball| tarball.sha256.clone()),
             md5: None,
+            attestations: Vec::new(),
         }
         .into(),
     );

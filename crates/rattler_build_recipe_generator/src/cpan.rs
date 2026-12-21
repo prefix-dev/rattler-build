@@ -514,6 +514,7 @@ pub async fn create_cpan_recipe(
         url: vec![metadata.release.download_url.clone()],
         sha256: metadata.release.checksum_sha256.clone(),
         md5: metadata.release.checksum_md5.clone(),
+        attestations: Vec::new(),
     };
     recipe.source.push(source.into());
 
