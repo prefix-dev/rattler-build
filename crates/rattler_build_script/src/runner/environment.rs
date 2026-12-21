@@ -22,7 +22,15 @@ const PASSTHROUGH_ENV_VARS: &[&str] = &[
 /// Platform-critical environment variables required for basic OS functionality.
 fn platform_passthrough_vars(platform: Subdir) -> &'static [&'static str] {
     if platform.is_windows() {
-        &["SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP", "PATHEXT"]
+        &[
+            "SYSTEMROOT",
+            "WINDIR",
+            "COMSPEC",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "OS",
+        ]
     } else if platform.is_osx() {
         &["TMPDIR", "__CF_USER_TEXT_ENCODING"]
     } else {

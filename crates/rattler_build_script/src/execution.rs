@@ -1556,13 +1556,19 @@ mod tests {
     fn test_platform_passthrough_follows_runtime_platform() {
         let env_vars = IndexMap::new();
         let secrets = IndexMap::new();
-        let runtime = RuntimeEnv::for_test(Subdir::Win64).with_var("SYSTEMROOT", "C:\\Windows");
+        let runtime = RuntimeEnv::for_test(Subdir::Win64)
+            .with_var("SYSTEMROOT", "C:\\Windows")
+            .with_var("OS", "Windows_NT");
 
         let windows_env =
             resolve_process_env(EnvironmentIsolation::Strict, &env_vars, &secrets, &runtime);
         assert_eq!(
             windows_env.get("SYSTEMROOT").map(String::as_str),
             Some("C:\\Windows")
+        );
+        assert_eq!(
+            windows_env.get("OS").map(String::as_str),
+            Some("Windows_NT")
         );
 
         let linux_env = resolve_process_env(
@@ -1572,6 +1578,7 @@ mod tests {
             &runtime.with_process_platform(Subdir::Linux64),
         );
         assert!(!linux_env.contains_key("SYSTEMROOT"));
+        assert!(!linux_env.contains_key("OS"));
     }
 
     #[cfg(windows)]

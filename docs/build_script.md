@@ -632,6 +632,7 @@ Additionally, the following variables are forwarded from the environment:
 - `ALLUSERSPROFILE`
 - `APPDATA`
 - `CommonProgramFiles`
+- `CommonProgramFiles(Arm)`
 - `CommonProgramFiles(x86)`
 - `CommonProgramW6432`
 - `COMPUTERNAME`
@@ -641,9 +642,11 @@ Additionally, the following variables are forwarded from the environment:
 - `LOCALAPPDATA`
 - `LOGONSERVER`
 - `NUMBER_OF_PROCESSORS`
+- `OS`
 - `PATHEXT`
 - `ProgramData`
 - `ProgramFiles`
+- `ProgramFiles(Arm)`
 - `ProgramFiles(x86)`
 - `ProgramW6432`
 - `PROMPT`
@@ -660,6 +663,8 @@ Additionally, the following variables are forwarded from the environment:
 - `PROCESSOR_ARCHITEW6432`
 - `PROCESSOR_ARCHITECTURE`
 - `PROCESSOR_IDENTIFIER`
+- `PROCESSOR_LEVEL`
+- `PROCESSOR_REVISION`
 
 
 <!--
