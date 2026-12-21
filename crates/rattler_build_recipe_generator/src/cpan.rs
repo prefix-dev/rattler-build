@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::OnceLock,
 };
+use url::Url;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::Command;
@@ -398,14 +399,13 @@ async fn fetch_release_by_distribution(
     if let Some(version) = version {
         // MetaCPAN's `/v1/release/{author}/{release_name}` requires the PAUSE author ID,
         // so look up a specific distribution version via `/v1/release/_search`.
-        let search_url = format!("{base_url}/release/_search");
         let query = format!("distribution:\"{distribution}\" AND version:\"{version}\"");
-        let response = client
-            .get(&search_url)
-            .query(&[("q", query.as_str()), ("size", "1")])
-            .send()
-            .await
-            .into_diagnostic()?;
+        let search_url = Url::parse_with_params(
+            &format!("{base_url}/release/_search"),
+            [("q", query.as_str()), ("size", "1")],
+        )
+        .into_diagnostic()?;
+        let response = client.get(search_url).send().await.into_diagnostic()?;
 
         if !response.status().is_success() {
             return Ok(None);
