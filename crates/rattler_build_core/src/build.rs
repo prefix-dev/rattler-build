@@ -125,7 +125,7 @@ pub async fn skip_existing(
         vec![
             Channel::try_from_directory(output_dir)
                 .expect("could not create channel from directory")
-                .base_url,
+                .into(),
         ]
     } else {
         all_channels

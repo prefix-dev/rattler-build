@@ -1,6 +1,6 @@
 [package]
 name = "rattler_build_core"
-version = "0.2.28"
+version = "0.2.31"
 authors.workspace = true
 edition.workspace = true
 description = "The core engine of rattler-build, providing recipe rendering, source fetching, script execution, package building, testing, and publishing"
@@ -110,7 +110,9 @@ rattler = { workspace = true, default-features = false, features = [
   "cli-tools",
   "indicatif",
 ] }
-rattler_cache = { workspace = true, default-features = false }
+rattler_cache = { workspace = true, default-features = false, features = [
+  "rattler_config",
+] }
 rattler_conda_types = { workspace = true, features = ["rayon"] }
 # Rattler crates
 rattler_config = { workspace = true }
@@ -122,6 +124,7 @@ rattler_package_streaming = { workspace = true, default-features = false }
 rattler_redaction = { workspace = true, default-features = false }
 rattler_repodata_gateway = { workspace = true, default-features = false, features = [
   "gateway",
+  "rattler_config",
 ] }
 rattler_s3 = { workspace = true, optional = true }
 rattler_shell = { workspace = true, default-features = false, features = [

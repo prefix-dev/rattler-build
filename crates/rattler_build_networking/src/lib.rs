@@ -112,6 +112,15 @@ pub struct BaseClientBuilder {
     mirror_config: Option<
         std::collections::HashMap<url::Url, Vec<rattler_networking::mirror_middleware::Mirror>>,
     >,
+    transport: Transport,
+}
+
+/// TLS and proxy settings of a reqwest client.
+#[derive(Clone, Default)]
+struct Transport {
+    accept_invalid_certs: bool,
+    webpki_roots: bool,
+    proxies: Vec<reqwest::Proxy>,
 }
 
 impl Default for BaseClientBuilder {
@@ -124,6 +133,7 @@ impl Default for BaseClientBuilder {
             #[cfg(feature = "s3")]
             s3_config: None,
             mirror_config: None,
+            transport: Transport::default(),
         }
     }
 }
@@ -144,6 +154,26 @@ impl BaseClientBuilder {
     /// Set hosts for which SSL verification should be disabled
     pub fn insecure_hosts(mut self, hosts: Vec<String>) -> Self {
         self.insecure_hosts = Some(hosts);
+        self
+    }
+
+    /// Skip TLS certificate verification for every host
+    pub fn tls_no_verify(mut self, tls_no_verify: bool) -> Self {
+        self.transport.accept_invalid_certs = tls_no_verify;
+        self
+    }
+
+    /// Trust only the bundled Mozilla root certificates instead of the
+    /// system's certificate store. Ignored while `SSL_CERT_FILE` or
+    /// `SSL_CERT_DIR` is set, which take precedence.
+    pub fn webpki_roots(mut self, webpki_roots: bool) -> Self {
+        self.transport.webpki_roots = webpki_roots;
+        self
+    }
+
+    /// Route requests through these proxies
+    pub fn proxies(mut self, proxies: Vec<reqwest::Proxy>) -> Self {
+        self.transport.proxies = proxies;
         self
     }
 
@@ -190,6 +220,11 @@ impl BaseClientBuilder {
         let insecure_hosts = self.insecure_hosts;
         let auth_file = self.auth_file;
         let mirror_config = self.mirror_config;
+        let transport = self.transport;
+        let dangerous_transport = Transport {
+            accept_invalid_certs: true,
+            ..transport.clone()
+        };
         #[cfg(feature = "s3")]
         let s3_config = self.s3_config;
 
@@ -215,7 +250,7 @@ impl BaseClientBuilder {
             build_middleware_client(
                 &ua_for_secure,
                 timeout_secs,
-                false,
+                &transport,
                 (*auth_for_secure).clone(),
                 mirror_for_secure,
                 #[cfg(feature = "s3")]
@@ -227,7 +262,7 @@ impl BaseClientBuilder {
             build_middleware_client(
                 &user_agent,
                 timeout_secs,
-                true,
+                &dangerous_transport,
                 (*shared_auth).clone(),
                 mirror_config,
                 #[cfg(feature = "s3")]
@@ -243,22 +278,32 @@ impl BaseClientBuilder {
     }
 }
 
-fn reqwest_client(user_agent: &str, timeout_secs: u64, dangerous: bool) -> reqwest::Client {
-    let builder = reqwest::Client::builder()
+fn reqwest_client(user_agent: &str, timeout_secs: u64, transport: &Transport) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
         .no_gzip()
         .pool_max_idle_per_host(20)
         .user_agent(user_agent)
         .referer(false)
         .read_timeout(std::time::Duration::from_secs(timeout_secs));
 
+    for proxy in &transport.proxies {
+        builder = builder.proxy(proxy.clone());
+    }
+
     #[cfg(any(feature = "native-tls", feature = "rustls"))]
-    let builder = if dangerous {
-        builder.danger_accept_invalid_certs(true)
-    } else {
-        builder
-    };
-    #[cfg(not(any(feature = "native-tls", feature = "rustls")))]
-    let _ = dangerous;
+    {
+        builder = builder.tls_danger_accept_invalid_certs(transport.accept_invalid_certs);
+        let cert_env_set = ["SSL_CERT_FILE", "SSL_CERT_DIR"]
+            .iter()
+            .any(|var| std::env::var_os(var).is_some_and(|value| !value.is_empty()));
+        if transport.webpki_roots && !cert_env_set {
+            builder = builder.tls_certs_only(
+                webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                    .iter()
+                    .filter_map(|cert| reqwest::Certificate::from_der(cert.as_ref()).ok()),
+            );
+        }
+    }
 
     builder.build().expect("failed to create reqwest client")
 }
@@ -272,7 +317,7 @@ fn retry_middleware() -> RetryTransientMiddleware<ExponentialBackoff> {
 fn build_middleware_client(
     user_agent: &str,
     timeout_secs: u64,
-    dangerous: bool,
+    transport: &Transport,
     auth_storage: AuthenticationStorage,
     mirror_config: Option<
         std::collections::HashMap<url::Url, Vec<rattler_networking::mirror_middleware::Mirror>>,
@@ -286,7 +331,7 @@ fn build_middleware_client(
     };
 
     let mut builder =
-        reqwest_middleware::ClientBuilder::new(reqwest_client(user_agent, timeout_secs, dangerous));
+        reqwest_middleware::ClientBuilder::new(reqwest_client(user_agent, timeout_secs, transport));
     if let Some(cfg) = mirror_config {
         builder = builder.with(MirrorMiddleware::from_map(cfg));
     }

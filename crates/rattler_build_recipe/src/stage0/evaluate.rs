@@ -1763,16 +1763,17 @@ impl Evaluate for Stage0Package {
             )
         })?;
 
-        let version = VersionWithSource::from_str(&version_str).map_err(|e| {
-            ParseError::invalid_value(
-                "version",
-                format!(
-                    "invalid value for version: '{}' is not a valid version: {}",
-                    version_str, e
-                ),
-                Span::new_blank(),
-            )
-        })?;
+        let version =
+            VersionWithSource::from_str(&version_str, ParseStrictness::Strict).map_err(|e| {
+                ParseError::invalid_value(
+                    "version",
+                    format!(
+                        "invalid value for version: '{}' is not a valid version: {}",
+                        version_str, e
+                    ),
+                    Span::new_blank(),
+                )
+            })?;
 
         Ok(Stage1Package::new(name, version))
     }
@@ -3322,16 +3323,17 @@ fn evaluate_package_output_to_recipe(
         ));
     };
 
-    let version = VersionWithSource::from_str(&version_str).map_err(|e| {
-        ParseError::invalid_value(
-            "version",
-            format!(
-                "invalid value for version: '{}' is not a valid version: {}",
-                version_str, e
-            ),
-            Span::new_blank(),
-        )
-    })?;
+    let version =
+        VersionWithSource::from_str(&version_str, ParseStrictness::Strict).map_err(|e| {
+            ParseError::invalid_value(
+                "version",
+                format!(
+                    "invalid value for version: '{}' is not a valid version: {}",
+                    version_str, e
+                ),
+                Span::new_blank(),
+            )
+        })?;
 
     let package = Stage1Package::new(name, version);
 

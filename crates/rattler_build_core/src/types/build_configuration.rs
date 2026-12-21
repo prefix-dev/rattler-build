@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use rattler_build_jinja::{JinjaConfig, Variable};
 use rattler_build_recipe::stage1::HashInfo;
 use rattler_build_types::NormalizedKey;
-use rattler_conda_types::{Channel, ChannelUrl, PackageName, RepodataRevision, Subdir};
+use rattler_conda_types::{Channel, ChannelOrMultiChannel, PackageName, RepodataRevision, Subdir};
 use rattler_solve::{ChannelPriority, ExcludeNewer, SolveStrategy};
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +44,8 @@ pub struct BuildConfiguration {
     /// The directories for the build (work, source, build, host, ...)
     pub directories: Directories,
     /// The channels to use when resolving environments
-    pub channels: Vec<ChannelUrl>,
+    #[serde(flatten, with = "super::multichannel")]
+    pub channels: Vec<ChannelOrMultiChannel>,
     /// The channel priority that is used to resolve dependencies
     pub channel_priority: ChannelPriority,
     /// The solve strategy to use when resolving dependencies

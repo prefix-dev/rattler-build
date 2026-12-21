@@ -18,7 +18,7 @@ use rattler_build_script::{
 };
 use rattler_build_types::NormalizedKey;
 use rattler_conda_types::{
-    Channel, ChannelUrl, MatchSpec, PackageName, PackageNameMatcher, ParseStrictness,
+    Channel, ChannelOrMultiChannel, MatchSpec, PackageName, PackageNameMatcher, ParseStrictness,
     RepoDataRecord, StringMatcher, Subdir, Version, VersionSpec,
     compression_level::CompressionLevel,
     package::{ArchiveIdentifier, CondaArchiveIdentifier, IndexJson, PackageFile},
@@ -56,7 +56,7 @@ fn match_spec_for_identifier(identifier: &ArchiveIdentifier) -> Result<MatchSpec
     // string re-parse could introduce.
     let name = PackageName::try_from(identifier.name.as_str())
         .map_err(|e| TestError::MatchSpecParse(e.to_string()))?;
-    let version = Version::from_str(&identifier.version)
+    let version = Version::from_str(&identifier.version, ParseStrictness::Strict)
         .map_err(|e| TestError::MatchSpecParse(e.to_string()))?;
 
     Ok(MatchSpec {
@@ -334,7 +334,7 @@ pub struct TestConfiguration {
     pub test_index: Option<usize>,
     /// The channels to use for the test – do not forget to add the local build
     /// outputs channel if desired
-    pub channels: Vec<ChannelUrl>,
+    pub channels: Vec<ChannelOrMultiChannel>,
     /// The channel priority that is used to resolve dependencies
     pub channel_priority: ChannelPriority,
     /// The solve strategy to use when resolving dependencies
@@ -598,15 +598,14 @@ pub async fn run_test(
     let package_folder = cache_metadata.path().to_path_buf();
 
     let test_channel = Channel::try_from_directory(tmp_repo.path())
-        .expect("could not create channel from directory")
-        .base_url;
+        .expect("could not create channel from directory");
     let exclude_newer = config.exclude_newer.clone().map(|policy| {
         // Only the artifacts explicitly copied into this temporary channel
         // bypass the global cutoff. Package overrides retain precedence.
-        policy.with_channel_cutoff(test_channel.url().as_str(), jiff::Timestamp::MAX)
+        policy.with_channel_cutoff(test_channel.base_url.url().as_str(), jiff::Timestamp::MAX)
     });
     let mut channels = config.channels.clone();
-    channels.insert(0, test_channel);
+    channels.insert(0, test_channel.into());
 
     let host_platform = config.host_platform.clone().unwrap_or_else(|| {
         if target_platform == Subdir::NoArch {
@@ -1530,7 +1529,7 @@ mod tests {
         );
 
         // The version must equal `3.7_` exactly, not be truncated to `3.7`.
-        let expected_version = Version::from_str("3.7_").unwrap();
+        let expected_version = Version::from_str("3.7_", ParseStrictness::Strict).unwrap();
         assert_eq!(
             spec.version,
             Some(VersionSpec::Exact(
@@ -1547,7 +1546,10 @@ mod tests {
 
         // Key regression point: `3.7_` and `3.7` are different versions; the
         // trailing underscore must not be dropped.
-        assert_ne!(expected_version, Version::from_str("3.7").unwrap());
+        assert_ne!(
+            expected_version,
+            Version::from_str("3.7", ParseStrictness::Strict).unwrap()
+        );
     }
 
     /// Same trailing-underscore bug, but with a letter before the underscore
@@ -1566,7 +1568,7 @@ mod tests {
         let spec = match_spec_for_identifier(&identifier).expect("should build a MatchSpec");
 
         // The version must equal `3.7a_` exactly, not be truncated to `3.7a`.
-        let expected_version = Version::from_str("3.7a_").unwrap();
+        let expected_version = Version::from_str("3.7a_", ParseStrictness::Strict).unwrap();
         assert_eq!(
             spec.version,
             Some(VersionSpec::Exact(
@@ -1583,7 +1585,10 @@ mod tests {
 
         // `3.7a_` and `3.7a` are different versions; the trailing underscore
         // must not be dropped.
-        assert_ne!(expected_version, Version::from_str("3.7a").unwrap());
+        assert_ne!(
+            expected_version,
+            Version::from_str("3.7a", ParseStrictness::Strict).unwrap()
+        );
     }
 
     /// Directly compares the old "string round-trip parse" path against the new
@@ -1610,7 +1615,7 @@ mod tests {
             legacy.version,
             Some(VersionSpec::Exact(
                 EqualityOperator::Equals,
-                Version::from_str("3.7_").unwrap()
+                Version::from_str("3.7_", ParseStrictness::Strict).unwrap()
             )),
             "the trailing underscore must be kept as part of the version"
         );
@@ -1631,7 +1636,7 @@ mod tests {
             fixed.version,
             Some(VersionSpec::Exact(
                 EqualityOperator::Equals,
-                Version::from_str("3.7_").unwrap()
+                Version::from_str("3.7_", ParseStrictness::Strict).unwrap()
             ))
         );
         assert_eq!(fixed.build, Some(StringMatcher::Exact(build.to_string())));
@@ -1656,7 +1661,7 @@ mod tests {
             spec.version,
             Some(VersionSpec::Exact(
                 EqualityOperator::Equals,
-                Version::from_str("3.12.1").unwrap()
+                Version::from_str("3.12.1", ParseStrictness::Strict).unwrap()
             ))
         );
         assert_eq!(
@@ -1740,46 +1745,72 @@ mod tests {
         )
         .unwrap();
 
-        let test_dir = tempfile::tempdir().unwrap();
-        let cache_dir = tempfile::tempdir().unwrap();
-        let pkgs_cache_dir = cache_dir.path().join(rattler_cache::PACKAGE_CACHE_DIR);
+        // A configured layer that serves the dependency and, by its filter,
+        // also the package under test, which must still stay out of it.
+        let layer_dir = tempfile::tempdir().unwrap();
+        let (with_layer, _) = rattler_config::config::ConfigBase::<
+            rattler_config::config::NoExtension,
+        >::from_toml_str(&format!(
+            "[[package-cache.layers]]\npath = {:?}\ninclude = [\"cached-test-dep\", \"tested-pkg\"]",
+            layer_dir.path()
+        ))
+        .unwrap();
 
-        let config = TestConfiguration {
-            test_prefix: test_dir.path().join("test"),
-            target_platform: None,
-            host_platform: None,
-            current_platform: PlatformWithVirtualPackages {
-                platform,
-                virtual_packages: Vec::new(),
-            },
-            keep_test_prefix: false,
-            test_index: None,
-            channels: vec![ChannelUrl::from(
-                url::Url::from_directory_path(channel_dir.path()).unwrap(),
-            )],
-            channel_priority: ChannelPriority::Strict,
-            solve_strategy: SolveStrategy::Highest,
-            tool_configuration: tool_configuration::Configuration::builder()
-                .with_cache_dir(cache_dir.path().to_path_buf())
-                .finish(),
-            output_dir: test_dir.path().to_path_buf(),
-            exclude_newer: None,
-            env_isolation: EnvironmentIsolation::default(),
-        };
+        for package_cache_config in [Default::default(), with_layer.common.package_cache] {
+            let configured_layer = package_cache_config.layers.is_some();
+            let test_dir = tempfile::tempdir().unwrap();
+            let cache_dir = tempfile::tempdir().unwrap();
+            let pkgs_cache_dir = cache_dir.path().join(rattler_cache::PACKAGE_CACHE_DIR);
 
-        run_test(package.path(), &config, None).await.unwrap();
+            let config = TestConfiguration {
+                test_prefix: test_dir.path().join("test"),
+                target_platform: None,
+                host_platform: None,
+                current_platform: PlatformWithVirtualPackages {
+                    platform,
+                    virtual_packages: Vec::new(),
+                },
+                keep_test_prefix: false,
+                test_index: None,
+                channels: vec![
+                    Channel::try_from_directory(channel_dir.path())
+                        .unwrap()
+                        .into(),
+                ],
+                channel_priority: ChannelPriority::Strict,
+                solve_strategy: SolveStrategy::Highest,
+                tool_configuration: tool_configuration::Configuration::builder()
+                    .with_cache_dir(cache_dir.path().to_path_buf())
+                    .with_package_cache_config(package_cache_config)
+                    .finish(),
+                output_dir: test_dir.path().to_path_buf(),
+                exclude_newer: None,
+                env_isolation: EnvironmentIsolation::default(),
+            };
 
-        // The test dependency must be persisted in the configured package cache.
-        assert!(
-            pkgs_cache_dir
-                .join("cached-test-dep-1.0-0/info/index.json")
-                .exists(),
-            "expected test dependency to be cached in persistent package cache"
-        );
-        // The package under test must stay isolated in the temporary cache layer.
-        assert!(
-            !pkgs_cache_dir.join("tested-pkg-1.0-0").exists(),
-            "expected tested package to not be written to persistent package cache"
-        );
+            run_test(package.path(), &config, None).await.unwrap();
+
+            // The test dependency must be persisted in the first matching
+            // layer: the configured one if present, else the default cache.
+            let dep = "cached-test-dep-1.0-0/info/index.json";
+            assert_eq!(
+                layer_dir.path().join(dep).exists(),
+                configured_layer,
+                "configured layer: {configured_layer}"
+            );
+            assert_eq!(
+                pkgs_cache_dir.join(dep).exists(),
+                !configured_layer,
+                "configured layer: {configured_layer}"
+            );
+            // The package under test must stay isolated in the temporary cache layer.
+            for dir in [layer_dir.path(), pkgs_cache_dir.as_path()] {
+                assert!(
+                    !dir.join("tested-pkg-1.0-0").exists(),
+                    "expected tested package to not be written to {}",
+                    dir.display()
+                );
+            }
+        }
     }
 }

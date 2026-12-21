@@ -277,12 +277,12 @@ mod test {
             },
         };
 
-        let version = VersionWithSource::from_str("1.2.3").unwrap();
+        let version = VersionWithSource::from_str("1.2.3", ParseStrictness::Strict).unwrap();
         let hash = "1234567890";
         let spec = pin.apply(&version, hash).unwrap();
         assert_eq!(spec.to_string(), "foo >=1.2.3,<1.2.4.0a0");
 
-        let short_version = VersionWithSource::from_str("1").unwrap();
+        let short_version = VersionWithSource::from_str("1", ParseStrictness::Strict).unwrap();
         let spec = pin.apply(&short_version, hash).unwrap();
         assert_eq!(spec.to_string(), "foo >=1,<1.0.1.0a0");
 
@@ -334,7 +334,7 @@ mod test {
             },
         };
 
-        let version = VersionWithSource::from_str("1.2.3").unwrap();
+        let version = VersionWithSource::from_str("1.2.3", ParseStrictness::Strict).unwrap();
         let hash = "h1234_0";
         let spec = pin.apply(&version, hash).unwrap();
         assert_eq!(spec.to_string(), "foo ==1.2.3 h1234_0");
@@ -351,7 +351,7 @@ mod test {
             },
         };
 
-        let version = VersionWithSource::from_str("1.2.3").unwrap();
+        let version = VersionWithSource::from_str("1.2.3", ParseStrictness::Strict).unwrap();
         let hash = "h1234_0";
         let spec = pin.apply(&version, hash).unwrap();
         assert_eq!(spec.to_string(), "foo >=1.2.3,<2.4");
@@ -360,7 +360,7 @@ mod test {
     #[test]
     fn test_increment() {
         fn increment_to_string(input: &str, segments: i32) -> String {
-            let version = VersionWithSource::from_str(input).unwrap();
+            let version = VersionWithSource::from_str(input, ParseStrictness::Strict).unwrap();
             increment(&version, segments).unwrap().to_string()
         }
 

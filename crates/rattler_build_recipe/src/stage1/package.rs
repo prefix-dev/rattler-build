@@ -33,12 +33,13 @@ impl Package {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rattler_conda_types::ParseStrictness;
     use std::str::FromStr;
 
     #[test]
     fn test_package_creation() {
         let name = PackageName::from_str("foo").unwrap();
-        let version = VersionWithSource::from_str("1.0.0").unwrap();
+        let version = VersionWithSource::from_str("1.0.0", ParseStrictness::Strict).unwrap();
         let pkg = Package::new(name.clone(), version.clone());
         assert_eq!(pkg.name(), &name);
         assert_eq!(pkg.version(), &version);

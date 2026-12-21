@@ -103,6 +103,7 @@ impl Output {
     /// - The staging cache configuration (requirements, sources)
     /// - The staging build's used variants, including top-level use_keys
     /// - The build and host platforms
+    /// - Ordered channel tiers, channel priority and solve strategy
     pub fn staging_cache_key(&self, staging: &StagingCache) -> Result<String, StagingError> {
         // Collect variant variable names that are used in the staging requirements
         // We look at build and host requirements (build time dependencies)
@@ -147,14 +148,31 @@ impl Output {
                 .into(),
         );
 
-        // used_variant is skipped by StagingCache serialization, so include it
-        // explicitly: forced keys can affect script environment without changing
-        // the rendered script or requirements.
+        // The same URLs in separate tiers can select different packages.
+        let config = &self.build_configuration;
+        let tiers = config
+            .channels
+            .iter()
+            .flat_map(|tier| {
+                tier.channels().iter().map(move |channel| {
+                    (
+                        tier.multi_channel_name(),
+                        &channel.base_url,
+                        &channel.platforms,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
         let cache_key = (
             &staging,
+            // StagingCache skips this field during serialization. Forced keys
+            // can affect the environment without changing the rendered script.
             &staging.used_variant,
             &selected_variant,
             self.prefix(),
+            tiers,
+            config.channel_priority,
+            config.solve_strategy,
         );
 
         // Serialize to JSON and hash
@@ -651,6 +669,43 @@ mod tests {
     };
     use rattler_build_script::EnvironmentIsolation;
     use rattler_conda_types::Subdir;
+
+    #[test]
+    fn staging_cache_key_tracks_channel_priority_tiers() {
+        use rattler_conda_types::{ChannelConfig, MultiChannels};
+        use rattler_solve::ChannelPriority::{Disabled, Strict};
+
+        let mut output: Output = serde_yaml::from_str(include_str!(
+            "../../../test-data/rendered_recipes/rich_recipe.yaml"
+        ))
+        .unwrap();
+        let staging = StagingCache::new(
+            "compile".to_string(),
+            Build::default(),
+            Requirements::default(),
+            Vec::new(),
+            Default::default(),
+        );
+        let mut key = |specs: &[&str], priority| {
+            output.build_configuration.channels = crate::types::resolve_channels(
+                specs.iter().map(|s| s.parse().unwrap()),
+                &MultiChannels::default(),
+                &ChannelConfig::default_with_root_dir(std::env::current_dir().unwrap()),
+            )
+            .unwrap();
+            output.build_configuration.channel_priority = priority;
+            output.staging_cache_key(&staging).unwrap()
+        };
+        let flat = key(&["a", "b"], Strict);
+        assert_ne!(flat, key(&["b", "a"], Strict));
+        assert_ne!(flat, key(&["a", "b"], Disabled));
+        assert_ne!(flat, key(&["tools=a,b"], Strict));
+        assert_ne!(key(&["tools=a,b"], Strict), key(&["tools=b,a"], Strict));
+        output.build_configuration.solve_strategy = rattler_solve::SolveStrategy::LowestVersion;
+        let lowest = output.staging_cache_key(&staging).unwrap();
+        output.build_configuration.solve_strategy = rattler_solve::SolveStrategy::Highest;
+        assert_ne!(lowest, output.staging_cache_key(&staging).unwrap());
+    }
 
     #[test]
     fn staging_cache_key_tracks_forced_variant_values() {

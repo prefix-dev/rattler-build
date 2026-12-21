@@ -10,11 +10,12 @@ use itertools::Itertools;
 use miette::{IntoDiagnostic, WrapErr};
 use rattler::install::{DefaultProgressFormatter, IndicatifReporter, Installer};
 use rattler_conda_types::{
-    Channel, ChannelNoticeLevel, ChannelUrl, MatchSpec, PrefixRecord, RepoDataRecord, Subdir,
+    ChannelNoticeLevel, ChannelOrMultiChannel, MatchSpec, PrefixRecord, RepoDataRecord, Subdir,
 };
-use rattler_repodata_gateway::ChannelNoticeResult;
+use rattler_repodata_gateway::{ChannelNoticeResult, Source};
 use rattler_solve::{
-    ChannelPriority, ExcludeNewer, SolveStrategy, SolverImpl, SolverTask, resolvo::Solver,
+    ChannelPriority, ChannelRepoData, ExcludeNewer, SolveStrategy, SolverImpl, SolverTask,
+    resolvo::Solver,
 };
 
 use super::reporters::GatewayReporter;
@@ -62,7 +63,7 @@ pub async fn solve_environment(
     name: &str,
     specs: &[MatchSpec],
     target_platform: &PlatformWithVirtualPackages,
-    channels: &[ChannelUrl],
+    channels: &[ChannelOrMultiChannel],
     tool_configuration: &tool_configuration::Configuration,
     channel_priority: ChannelPriority,
     solve_strategy: SolveStrategy,
@@ -79,13 +80,20 @@ pub async fn solve_environment(
             style(vp_string).dim()
         );
         tracing::info!("  Channels: ");
-        for channel in channels {
-            tracing::info!(
-                "   - {}",
-                tool_configuration
+        for tier in channels {
+            for channel in tier.channels() {
+                let name = tool_configuration
                     .channel_config
-                    .canonical_name(channel.url())
-            );
+                    .canonical_name(channel.base_url.url());
+                match tier.multi_channel_name() {
+                    Some(group) => tracing::info!(
+                        "   - {} {}",
+                        name,
+                        style(format!("(multichannel {group})")).dim()
+                    ),
+                    None => tracing::info!("   - {}", name),
+                }
+            }
         }
         tracing::info!("  Specs:");
         for spec in specs {
@@ -110,12 +118,23 @@ pub async fn solve_environment(
             channel_priority,
             strategy: solve_strategy,
             exclude_newer,
-            ..SolverTask::from_iter(&repo_data)
+            // The gateway marks the repodata of every channel of a
+            // multichannel with its name, so the solver puts them in one
+            // priority tier.
+            ..SolverTask::from_iter(repo_data.iter().map(|repo_data| ChannelRepoData {
+                records: repo_data.iter(),
+                multi_channel: repo_data.multi_channel(),
+            }))
         };
 
         // Next, use a solver to solve this specific problem. This provides us with all
         // the operations we need to apply to our environment to bring it up to
         // date.
+        let _permit = tool_configuration
+            .solve_semaphore
+            .acquire()
+            .await
+            .into_diagnostic()?;
         let solver_result = tool_configuration
             .fancy_log_handler
             .wrap_in_progress("solving", move || Solver.solve(solver_task))
@@ -136,7 +155,7 @@ pub async fn create_environment(
     specs: &[MatchSpec],
     target_platform: &PlatformWithVirtualPackages,
     target_prefix: &Path,
-    channels: &[ChannelUrl],
+    channels: &[ChannelOrMultiChannel],
     tool_configuration: &tool_configuration::Configuration,
     channel_priority: ChannelPriority,
     solve_strategy: SolveStrategy,
@@ -191,21 +210,25 @@ fn display_channel_notices(
 }
 
 /// Load repodata from channels. Only includes necessary records for platform &
-/// specs.
+/// specs. Each multichannel is queried as one priority tier.
 pub async fn load_repodatas(
-    channels: &[ChannelUrl],
+    channels: &[ChannelOrMultiChannel],
     target_platform: Subdir,
     specs: &[MatchSpec],
     tool_configuration: &tool_configuration::Configuration,
 ) -> miette::Result<Vec<rattler_repodata_gateway::RepoData>> {
-    let channels = channels
+    // Callers can prepend local output channels after resolving the user's list.
+    crate::types::validate_channels(channels).into_diagnostic()?;
+    let sources = channels
         .iter()
-        .map(|url| Channel::from_url(url.clone()))
-        .collect::<Vec<_>>();
+        .cloned()
+        .map(Source::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .into_diagnostic()?;
 
     let result = tool_configuration
         .repodata_gateway
-        .query(channels, [target_platform, Subdir::NoArch], specs.to_vec())
+        .query(sources, [target_platform, Subdir::NoArch], specs.to_vec())
         .channel_notices(true)
         .with_reporter(
             GatewayReporter::builder()
@@ -298,30 +321,34 @@ pub async fn install_packages(
             }
         }
 
-        let mut installer = Installer::new()
-            .with_download_client(tool_configuration.client.get_client().clone())
-            .with_target_platform(target_platform)
-            .with_execute_link_scripts(true)
-            .with_package_cache(tool_configuration.package_cache.clone())
-            .with_installed_packages(installed_packages)
-            .with_max_concurrent_requests(tool_configuration.io_concurrency_limit.unwrap_or_else(
-                rattler_config::config::concurrency::default_max_concurrent_downloads,
-            ))
-            .with_reporter(
-                IndicatifReporter::builder()
-                    .with_multi_progress(
-                        tool_configuration
-                            .fancy_log_handler
-                            .multi_progress()
-                            .clone(),
-                    )
-                    .with_formatter(
-                        DefaultProgressFormatter::default().with_prefix(
-                            tool_configuration.fancy_log_handler.with_indent_levels(""),
+        let mut installer =
+            Installer::new()
+                .with_download_client(tool_configuration.client.get_client().clone())
+                .with_target_platform(target_platform)
+                .with_execute_link_scripts(true)
+                .with_package_cache(tool_configuration.package_cache.clone())
+                .with_installed_packages(installed_packages)
+                .with_max_concurrent_requests(
+                    tool_configuration
+                        .max_concurrent_downloads
+                        .or(tool_configuration.io_concurrency_limit)
+                        .unwrap_or_else(
+                            rattler_config::config::concurrency::default_max_concurrent_downloads,
                         ),
-                    )
-                    .finish(),
-            );
+                )
+                .with_reporter(
+                    IndicatifReporter::builder()
+                        .with_multi_progress(
+                            tool_configuration
+                                .fancy_log_handler
+                                .multi_progress()
+                                .clone(),
+                        )
+                        .with_formatter(DefaultProgressFormatter::default().with_prefix(
+                            tool_configuration.fancy_log_handler.with_indent_levels(""),
+                        ))
+                        .finish(),
+                );
 
         if let Some(io_concurrency_limit) = tool_configuration.io_concurrency_limit {
             installer = installer.with_io_concurrency_limit(io_concurrency_limit);
@@ -345,7 +372,7 @@ pub async fn install_packages(
 
 #[cfg(test)]
 mod tests {
-    use rattler_conda_types::ChannelNotice;
+    use rattler_conda_types::{Channel, ChannelNotice, ChannelUrl};
 
     use super::*;
 
@@ -390,14 +417,9 @@ mod tests {
             name: rattler_conda_types::PackageNameMatcher::Exact("demo".parse().unwrap()),
             ..Default::default()
         };
-        load_repodatas(
-            &[channel.base_url],
-            Subdir::Linux64,
-            &[spec],
-            &configuration,
-        )
-        .await
-        .unwrap();
+        load_repodatas(&[channel.into()], Subdir::Linux64, &[spec], &configuration)
+            .await
+            .unwrap();
 
         assert_eq!(
             configuration

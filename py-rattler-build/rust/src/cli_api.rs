@@ -14,7 +14,7 @@ use ::rattler_build::{
 use clap::ValueEnum;
 use pyo3::prelude::*;
 use rattler_build_script::EnvironmentIsolation;
-use rattler_conda_types::{NamedChannelOrUrl, Subdir};
+use rattler_conda_types::{ChannelSpecifier, Subdir};
 use rattler_config::config::build::PackageFormatAndCompression;
 
 use crate::error::RattlerBuildError;
@@ -53,7 +53,7 @@ pub fn build_recipes_py(
     error_prefix_in_binary: bool,
     allow_symlinks_on_windows: bool,
     allow_absolute_license_paths: bool,
-    exclude_newer: Option<jiff::Timestamp>,
+    exclude_newer: Option<jiff_02::Timestamp>,
     build_num: Option<u64>,
     build_string_prefix: Option<String>,
     use_bz2: bool,
@@ -112,7 +112,7 @@ pub fn build_recipes_py(
             channel
                 .iter()
                 .map(|c| {
-                    NamedChannelOrUrl::from_str(c)
+                    ChannelSpecifier::from_str(c)
                         .map_err(|e| RattlerBuildError::ChannelPriority(e.to_string()))
                         .map_err(|e| e.into())
                 })
@@ -150,7 +150,9 @@ pub fn build_recipes_py(
         error_overlapping_files,
         error_unused_staging_files,
         allow_absolute_license_paths,
-        exclude_newer,
+        exclude_newer
+            .map(crate::timestamp::from_python)
+            .transpose()?,
         build_num,
         build_string_prefix,
         None, // markdown_summary
@@ -200,7 +202,7 @@ pub fn test_package_py(
             channel
                 .iter()
                 .map(|c| {
-                    NamedChannelOrUrl::from_str(c)
+                    ChannelSpecifier::from_str(c)
                         .map_err(|e| RattlerBuildError::ChannelPriority(e.to_string()))
                         .map_err(|e| e.into())
                 })

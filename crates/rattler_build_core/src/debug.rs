@@ -9,7 +9,7 @@ use std::{
     process::Command,
 };
 
-use rattler_conda_types::{ChannelUrl, MatchSpec, ParseStrictness, PrefixRecord};
+use rattler_conda_types::{ChannelOrMultiChannel, MatchSpec, ParseStrictness, PrefixRecord};
 
 use crate::render::resolved_dependencies::RunExportsDownload;
 use crate::source::patch::apply_patch_custom;
@@ -465,7 +465,7 @@ pub async fn add_packages_to_prefix(
     env_name: &str,
     prefix: &Path,
     specs: &[String],
-    channels: &[ChannelUrl],
+    channels: &[ChannelOrMultiChannel],
     tool_config: &Configuration,
     exclude_newer: Option<rattler_solve::ExcludeNewer>,
 ) -> miette::Result<()> {

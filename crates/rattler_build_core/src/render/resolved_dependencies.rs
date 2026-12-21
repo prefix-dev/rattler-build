@@ -10,8 +10,8 @@ use rattler::install::Placement;
 use rattler_build_recipe::stage1::{Dependency, Requirements};
 use rattler_build_types::{PinArgs, PinError};
 use rattler_conda_types::{
-    ChannelUrl, MatchSpec, NamelessMatchSpec, PackageName, PackageNameMatcher, PackageRecord,
-    RepoDataRecord, Subdir, package::RunExportsJson,
+    ChannelOrMultiChannel, MatchSpec, NamelessMatchSpec, PackageName, PackageNameMatcher,
+    PackageRecord, RepoDataRecord, Subdir, package::RunExportsJson,
 };
 use rattler_repodata_gateway::{Gateway, RunExportExtractorError, RunExportsReporter};
 use serde::{Deserialize, Serialize};
@@ -415,9 +415,13 @@ fn render_grouped_dependencies(deps: &[DependencyInfo], long: bool) -> Vec<(Stri
 impl FinalizedRunDependencies {
     pub fn to_table(&self, table: comfy_table::Table, long: bool) -> comfy_table::Table {
         let mut table = table;
-        table
-            .set_content_arrangement(comfy_table::ContentArrangement::Dynamic)
-            .set_header(vec!["Name", "Spec"]);
+        // Without a TTY the terminal width is unknown and dynamic arrangement
+        // collapses the columns to a single character, so only wrap when we are on a
+        // terminal.
+        if table.is_tty() {
+            table.set_content_arrangement(comfy_table::ContentArrangement::Dynamic);
+        }
+        table.set_header(vec!["Name", "Spec"]);
 
         // Helper function to add a section header
         fn add_section_header(table: &mut comfy_table::Table, section_name: &str) {
@@ -808,7 +812,7 @@ fn render_run_exports(
 pub(crate) async fn resolve_dependencies(
     requirements: &Requirements,
     output: &Output,
-    channels: &[ChannelUrl],
+    channels: &[ChannelOrMultiChannel],
     tool_configuration: &tool_configuration::Configuration,
     download_missing_run_exports: RunExportsDownload,
 ) -> Result<FinalizedDependencies, ResolveError> {
@@ -831,10 +835,13 @@ pub(crate) async fn resolve_dependencies(
     let gateway = if download_missing_run_exports == RunExportsDownload::DownloadMissing {
         let client = tool_configuration.client.get_client().clone();
         let package_cache = tool_configuration.package_cache.clone();
-        let io_concurrency_limit = tool_configuration.io_concurrency_limit.unwrap_or(50);
+        let max_concurrent_requests = tool_configuration
+            .max_concurrent_downloads
+            .or(tool_configuration.io_concurrency_limit)
+            .unwrap_or(50);
         Some(
             Gateway::builder()
-                .with_max_concurrent_requests(io_concurrency_limit)
+                .with_max_concurrent_requests(max_concurrent_requests)
                 .with_client(client)
                 .with_package_cache(package_cache)
                 .finish(),

@@ -111,7 +111,8 @@ fn run_migrate_recipe(opts: MigrateRecipeOpts) -> miette::Result<()> {
 }
 
 fn main() -> miette::Result<()> {
-    let in_ci = matches!(std::env::var("CI").as_deref(), Ok("1" | "true"));
+    // CI services set `CI` to various values, e.g. `true`, `azure` or `github_actions`.
+    let in_ci = std::env::var_os("CI").is_some();
     let no_wrap = matches!(
         std::env::var("RATTLER_BUILD_NO_WRAP").as_deref(),
         Ok("1" | "true")

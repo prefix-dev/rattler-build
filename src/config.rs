@@ -197,4 +197,58 @@ mod tests {
         let config = Config::load_from_files([&path]).unwrap();
         assert_eq!(config.extensions, RattlerBuildConfig::default());
     }
+
+    #[test]
+    fn shared_config_reaches_the_tool_configuration() {
+        use crate::opt::{BuildData, BuildOpts};
+        use clap::Parser;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_auth_file = dir.path().join("config-auth.json");
+        let cli_auth_file = dir.path().join("cli-auth.json");
+        for file in [&config_auth_file, &cli_auth_file] {
+            fs_err::write(file, "{}").unwrap();
+        }
+        let (config, unused) = Config::from_toml_str(&format!(
+            r#"
+authentication-override-file = {config_auth_file:?}
+
+[concurrency]
+downloads = 7
+
+[[package-cache.layers]]
+path = "/shared/pkgs"
+writable = false
+
+[[package-cache.layers]]
+path = "/team/pkgs"
+include = ["pytorch"]
+"#
+        ))
+        .unwrap();
+        assert!(unused.is_empty(), "{unused:?}");
+
+        let opts = BuildOpts::try_parse_from(["build"]).unwrap();
+        let data = BuildData::from_opts_and_config(opts, Some(config.clone()));
+        assert_eq!(data.common.auth_file.as_ref(), Some(&config_auth_file));
+        let tool_config = crate::get_tool_config(&data, &None).unwrap();
+        assert_eq!(tool_config.max_concurrent_downloads, Some(7));
+
+        let [shared, team, default] = tool_config.package_cache.layers() else {
+            panic!("expected the two configured layers and the default cache");
+        };
+        assert_eq!(shared.path(), std::path::Path::new("/shared/pkgs"));
+        assert!(shared.is_readonly());
+        assert_eq!(team.path(), std::path::Path::new("/team/pkgs"));
+        assert_eq!(team.filter().includes().len(), 1);
+        assert!(default.path().ends_with("pkgs"));
+        assert!(!default.is_readonly());
+
+        // An auth file passed on the command line wins over the configured one.
+        let opts =
+            BuildOpts::try_parse_from(["build", "--auth-file", cli_auth_file.to_str().unwrap()])
+                .unwrap();
+        let data = BuildData::from_opts_and_config(opts, Some(config));
+        assert_eq!(data.common.auth_file, Some(cli_auth_file));
+    }
 }
