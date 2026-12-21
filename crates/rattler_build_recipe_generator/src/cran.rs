@@ -6,13 +6,16 @@ use std::{
 
 #[cfg(feature = "cli")]
 use clap::Parser;
+use indexmap::IndexMap;
 use itertools::Itertools;
 #[cfg(not(target_arch = "wasm32"))]
 use miette::Context;
 use miette::IntoDiagnostic;
 use rattler_conda_types::NamedChannelOrUrl;
+use rattler_conda_types::version_spec::{EqualityOperator, RangeOperator};
 #[cfg(not(target_arch = "wasm32"))]
 use rattler_conda_types::{Channel, ChannelConfig, PackageName, Subdir};
+use rattler_conda_types::{ParseStrictness, Version, VersionSpec};
 use rattler_digest::compute_bytes_digest;
 #[cfg(not(target_arch = "wasm32"))]
 use rattler_repodata_gateway::{Gateway, RepoData};
@@ -276,11 +279,142 @@ fn map_license(license: &str) -> (Option<String>, Vec<String>) {
 fn format_r_package(package: &str, version: Option<&String>) -> String {
     let mut res = format!("r-{}", package.to_lowercase());
     if let Some(version) = version {
-        // filter all whitespace
-        let version = version.split_whitespace().collect::<String>();
-        res.push_str(&format!(" {}", version));
+        res.push_str(&format!(" {}", r_version(version)));
     }
     res
+}
+
+/// An R version constraint as a conda spec writes it: without whitespace.
+fn r_version(version: &str) -> String {
+    version.split_whitespace().collect()
+}
+
+/// One requirement per R package of `dependent`. A package is often named by
+/// more than one of `Depends`, `Imports` and `LinkingTo`, with different
+/// constraints (typically `LinkingTo: Rcpp` next to `Imports: Rcpp (>= 0.11.1)`):
+/// it keeps the place of its first entry and the strictest of its constraints.
+/// Fails when its constraints cannot be combined.
+fn r_requirements<'a>(
+    dependent: &str,
+    deps: impl IntoIterator<Item = &'a Dependency>,
+) -> miette::Result<Vec<String>> {
+    let mut constraints: IndexMap<&str, Vec<String>> = IndexMap::new();
+    for dep in deps {
+        let versions = constraints.entry(dep.package.as_str()).or_default();
+        if let Some(version) = &dep.version {
+            let version = r_version(version);
+            if !versions.contains(&version) {
+                versions.push(version);
+            }
+        }
+    }
+    constraints
+        .into_iter()
+        .map(|(package, versions)| {
+            let version = match versions.as_slice() {
+                [] => None,
+                // A single constraint is passed on as upstream wrote it.
+                [version] => Some(version.clone()),
+                _ => Some(strictest_constraint(&versions).map_err(|reason| {
+                    miette::miette!(
+                        "{dependent} requires {package} with constraints that cannot be combined ({}): {reason}",
+                        versions.join(", ")
+                    )
+                })?),
+            };
+            Ok(format_r_package(package, version.as_ref()))
+        })
+        .collect()
+}
+
+/// A lower or upper bound on a version: the constraint that sets it, its
+/// version, and whether that version itself is allowed.
+struct Bound<'a> {
+    constraint: &'a str,
+    version: Version,
+    inclusive: bool,
+}
+
+/// The strictest of several constraints on one R package, as a conda version
+/// spec: the highest lower bound and the lowest upper bound, as upstream wrote
+/// them. `==` bounds from both sides, and `!=` is kept next to the bounds. Of
+/// equally strict bounds the first is kept. Fails, with the reason, when no
+/// version is within the bounds, or when a constraint is not one of R's
+/// comparisons with a version.
+///
+/// Versions are compared as conda compares them, because conda is what reads
+/// the spec: `1.5-0` equals `1.5.0`, and `2.26` equals `2.26.0`.
+fn strictest_constraint(constraints: &[String]) -> Result<String, String> {
+    let mut lower: Option<Bound> = None;
+    let mut upper: Option<Bound> = None;
+    let mut excluded = Vec::new();
+    for constraint in constraints {
+        let spec = VersionSpec::from_str(constraint, ParseStrictness::Lenient)
+            .map_err(|err| format!("`{constraint}` is not a version constraint: {err}"))?;
+        let bound = |version, inclusive| Bound {
+            constraint,
+            version,
+            inclusive,
+        };
+        let (new_lower, new_upper) = match spec {
+            VersionSpec::Range(RangeOperator::GreaterEquals, version) => {
+                (Some(bound(version, true)), None)
+            }
+            VersionSpec::Range(RangeOperator::Greater, version) => {
+                (Some(bound(version, false)), None)
+            }
+            VersionSpec::Range(RangeOperator::LessEquals, version) => {
+                (None, Some(bound(version, true)))
+            }
+            VersionSpec::Range(RangeOperator::Less, version) => (None, Some(bound(version, false))),
+            VersionSpec::Exact(EqualityOperator::Equals, version) => (
+                Some(bound(version.clone(), true)),
+                Some(bound(version, true)),
+            ),
+            VersionSpec::Exact(EqualityOperator::NotEquals, _) => {
+                excluded.push(constraint.as_str());
+                continue;
+            }
+            _ => {
+                return Err(format!("`{constraint}` is not a comparison with a version"));
+            }
+        };
+        // At the same version `>` is stricter than `>=`, and `<` than `<=`.
+        // Comparing strictly keeps the first of equally strict bounds.
+        if let Some(new) = new_lower
+            && lower.as_ref().is_none_or(|current| {
+                (&new.version, !new.inclusive) > (&current.version, !current.inclusive)
+            })
+        {
+            lower = Some(new);
+        }
+        if let Some(new) = new_upper
+            && upper.as_ref().is_none_or(|current| {
+                (&new.version, new.inclusive) < (&current.version, current.inclusive)
+            })
+        {
+            upper = Some(new);
+        }
+    }
+
+    if let (Some(lower), Some(upper)) = (&lower, &upper) {
+        let empty = lower.version > upper.version
+            || (lower.version == upper.version && !(lower.inclusive && upper.inclusive));
+        if empty {
+            return Err(format!(
+                "no version is within `{}` and `{}`",
+                lower.constraint, upper.constraint
+            ));
+        }
+    }
+    Ok(lower
+        .iter()
+        .chain(&upper)
+        .map(|bound| bound.constraint)
+        .chain(excluded)
+        // An `==` constraint is both bounds.
+        .unique()
+        .join(","))
 }
 
 /// What the CRAN source tarball tells us beyond the R-universe metadata.
@@ -709,12 +843,13 @@ async fn fetch_package(
 /// could be downloaded) into a recipe.
 ///
 /// `options.maintainers` fills `extra.recipe-maintainers` (omitted when empty).
-/// Also returns the R packages the recipe depends on, for `--tree`.
+/// Also returns the R packages the recipe depends on, for `--tree`. Fails when
+/// the constraints on a dependency cannot be combined.
 fn package_info_to_recipe(
     info: &PackageInfo,
     tarball: Option<&CranTarball>,
     options: &RecipeOptions,
-) -> (serialize::Recipe, HashSet<String>) {
+) -> miette::Result<(serialize::Recipe, HashSet<String>)> {
     let mut recipe = serialize::Recipe::default();
 
     recipe
@@ -764,8 +899,8 @@ fn package_info_to_recipe(
     // recipes therefore need an `r_base` variant: `match()` on an undefined
     // variable is true, so without one the output is skipped.
     let r_base = "r-base".to_string();
-    let mut host = Vec::new();
-    let mut run = Vec::new();
+    let mut host_deps = Vec::new();
+    let mut run_deps = Vec::new();
     let mut suggested = Vec::new();
     // The testthat test dependency keeps whatever constraint upstream declares
     // in its Suggests entry.
@@ -784,13 +919,12 @@ fn package_info_to_recipe(
 
         if dep.role == "LinkingTo" {
             // Headers needed at build time; pulls in a compiler.
-            host.push(format_r_package(&dep.package, dep.version.as_ref()));
+            host_deps.push(dep);
             needs_compilation = true;
             remaining_deps.insert(dep.package.clone());
         } else if dep.role == "Imports" || dep.role == "Depends" {
-            let spec = format_r_package(&dep.package, dep.version.as_ref());
-            host.push(spec.clone());
-            run.push(spec);
+            host_deps.push(dep);
+            run_deps.push(dep);
             remaining_deps.insert(dep.package.clone());
         } else if dep.role == "Suggests" {
             if dep.package == "testthat" {
@@ -811,6 +945,7 @@ fn package_info_to_recipe(
             .map(r_skip_condition);
     }
 
+    let mut host = r_requirements(&info.Package, host_deps)?;
     if tarball.is_some_and(|tarball| tarball.links_blas_lapack) {
         // conda-forge's BLAS and LAPACK interfaces; the implementation behind
         // them is chosen at install time.
@@ -818,7 +953,6 @@ fn package_info_to_recipe(
     }
     recipe.requirements.host = std::iter::once(r_base.clone())
         .chain(host)
-        .unique()
         .map(Requirement::from)
         .collect();
     if tarball.is_some_and(|tarball| tarball.uses_openmp) {
@@ -836,8 +970,7 @@ fn package_info_to_recipe(
         ]);
     }
     recipe.requirements.run = std::iter::once(r_base)
-        .chain(run)
-        .unique()
+        .chain(r_requirements(&info.Package, run_deps)?)
         .map(Requirement::from)
         // Suggested dependencies follow the real ones, as comments.
         .chain(suggested.into_iter().map(Requirement::suggested))
@@ -965,7 +1098,7 @@ fn package_info_to_recipe(
         .unique()
         .collect();
 
-    (recipe, remaining_deps)
+    Ok((recipe, remaining_deps))
 }
 
 /// A rendered recipe plus what the recursive `--tree` mode and the command
@@ -988,7 +1121,7 @@ async fn fetch_and_render(
     options: &RecipeOptions,
 ) -> miette::Result<GeneratedRecipe> {
     let (info, tarball) = fetch_package(client, package, universe.unwrap_or("cran")).await?;
-    let (recipe, remaining_deps) = package_info_to_recipe(&info, tarball.as_ref(), options);
+    let (recipe, remaining_deps) = package_info_to_recipe(&info, tarball.as_ref(), options)?;
     let mut yaml = recipe.to_string();
     if options.staged_recipes {
         match tarball.and_then(|tarball| tarball.description) {
@@ -1126,7 +1259,7 @@ mod tests {
             maintainers: cli_maintainers(&[]),
             ..Default::default()
         };
-        let (recipe, deps) = package_info_to_recipe(&info, Some(&tarball), &options);
+        let (recipe, deps) = package_info_to_recipe(&info, Some(&tarball), &options).unwrap();
         assert!(deps.contains("commonmark"));
         assert!(deps.contains("R6"));
         assert!(!deps.contains("testthat"), "Suggests are not recursed into");
@@ -1142,7 +1275,7 @@ mod tests {
             maintainers: vec!["octocat".to_string(), "conda-forge/r".to_string()],
             ..Default::default()
         };
-        let (recipe, deps) = package_info_to_recipe(&info, None, &options);
+        let (recipe, deps) = package_info_to_recipe(&info, None, &options).unwrap();
         assert!(deps.is_empty(), "gmp only depends on base R packages");
         insta::assert_snapshot!(recipe.to_string());
     }
@@ -1163,7 +1296,7 @@ mod tests {
     fn only_staged_recipes_refer_to_the_cran_mirror_variant() {
         let info = fixture("tinkr");
 
-        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
         let yaml = recipe.to_string();
         assert!(
             yaml.contains(
@@ -1177,7 +1310,7 @@ mod tests {
             staged_recipes: true,
             ..Default::default()
         };
-        let (recipe, _) = package_info_to_recipe(&info, None, &staged);
+        let (recipe, _) = package_info_to_recipe(&info, None, &staged).unwrap();
         let yaml = recipe.to_string();
         assert!(
             yaml.contains("    - ${{ cran_mirror }}/src/contrib/tinkr_${{ version }}.tar.gz\n"),
@@ -1202,7 +1335,7 @@ mod tests {
     fn only_staged_recipes_leave_out_the_minimum_r_skip() {
         let info = fixture("tinkr");
 
-        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
         assert_eq!(
             recipe.build.skip.as_deref(),
             Some("match(r_base, \"<4.1\")")
@@ -1212,7 +1345,7 @@ mod tests {
             staged_recipes: true,
             ..Default::default()
         };
-        let (recipe, _) = package_info_to_recipe(&info, None, &staged);
+        let (recipe, _) = package_info_to_recipe(&info, None, &staged).unwrap();
         assert_eq!(recipe.build.skip, None);
     }
 
@@ -1227,6 +1360,7 @@ mod tests {
                 ..Default::default()
             };
             package_info_to_recipe(&fixture(name), None, &options)
+                .unwrap()
                 .0
                 .requirements
                 .build
@@ -1270,7 +1404,8 @@ mod tests {
             staged_recipes: true,
             ..Default::default()
         };
-        let (recipe, _) = package_info_to_recipe(&fixture("gmp"), Some(&tarball), &options);
+        let (recipe, _) =
+            package_info_to_recipe(&fixture("gmp"), Some(&tarball), &options).unwrap();
         assert_eq!(
             toolchains(&recipe.requirements.build).0,
             [
@@ -1336,7 +1471,8 @@ mod tests {
             ..Default::default()
         };
         let (recipe, _) =
-            package_info_to_recipe(&fixture("gmp"), Some(&tarball), &RecipeOptions::default());
+            package_info_to_recipe(&fixture("gmp"), Some(&tarball), &RecipeOptions::default())
+                .unwrap();
         assert_eq!(
             recipe.requirements.host,
             vec!["r-base".into(), "libblas".into(), "liblapack".into()]
@@ -1349,6 +1485,7 @@ mod tests {
     fn only_cxx_sources_require_the_cxx_compiler() {
         let build_of = |tarball: Option<&CranTarball>| {
             package_info_to_recipe(&fixture("gmp"), tarball, &RecipeOptions::default())
+                .unwrap()
                 .0
                 .requirements
                 .build
@@ -1402,7 +1539,8 @@ mod tests {
             ..Default::default()
         };
         let (recipe, _) =
-            package_info_to_recipe(&fixture("gmp"), Some(&tarball), &RecipeOptions::default());
+            package_info_to_recipe(&fixture("gmp"), Some(&tarball), &RecipeOptions::default())
+                .unwrap();
         assert_eq!(
             recipe.requirements.host,
             vec![
@@ -1464,6 +1602,7 @@ mod tests {
                     role: "Depends".to_string(),
                 }));
             package_info_to_recipe(&info, None, &RecipeOptions::default())
+                .unwrap()
                 .0
                 .build
                 .skip
@@ -1480,6 +1619,171 @@ mod tests {
         assert_eq!(skip_for(&[]), None);
     }
 
+    /// The gmp fixture with its dependencies replaced by `(role, package,
+    /// version)` entries.
+    fn gmp_with_dependencies(dependencies: &[(&str, &str, Option<&str>)]) -> PackageInfo {
+        let mut info = fixture("gmp");
+        info._dependencies = dependencies
+            .iter()
+            .map(|(role, package, version)| Dependency {
+                package: package.to_string(),
+                version: version.map(str::to_string),
+                role: role.to_string(),
+            })
+            .collect();
+        info
+    }
+
+    /// A package named by several of `Depends`, `Imports` and `LinkingTo` is
+    /// required once, in the place of its first entry, with the strictest of its
+    /// constraints. Reported for anMC in Issue 2891 of rattler-build, whose
+    /// `LinkingTo: Rcpp` and `Imports: Rcpp (>= 0.11.1)` gave both `r-rcpp`
+    /// and `r-rcpp >=0.11.1` in `host`.
+    #[test]
+    fn a_package_named_by_several_fields_is_required_once() {
+        let requirements_of = |dependencies: &[(&str, &str, Option<&str>)]| {
+            let info = gmp_with_dependencies(dependencies);
+            let requirements = package_info_to_recipe(&info, None, &RecipeOptions::default())
+                .unwrap()
+                .0
+                .requirements;
+            (requirements.host, requirements.run)
+        };
+        let specs = |specs: &[&str]| -> Vec<Requirement> {
+            std::iter::once("r-base")
+                .chain(specs.iter().copied())
+                .map(Requirement::from)
+                .collect()
+        };
+
+        // anMC, in R-universe's order.
+        let (host, run) = requirements_of(&[
+            ("Depends", "mvtnorm", None),
+            ("LinkingTo", "Rcpp", None),
+            ("LinkingTo", "RcppArmadillo", None),
+            ("Imports", "Rcpp", Some(">= 0.11.1")),
+        ]);
+        assert_eq!(
+            host,
+            specs(&["r-mvtnorm", "r-rcpp >=0.11.1", "r-rcpparmadillo"])
+        );
+        assert_eq!(run, specs(&["r-mvtnorm", "r-rcpp >=0.11.1"]));
+
+        // prophet: the versioned entry comes first.
+        let (host, run) = requirements_of(&[
+            ("LinkingTo", "StanHeaders", Some(">= 2.18.0")),
+            ("Imports", "StanHeaders", None),
+        ]);
+        assert_eq!(host, specs(&["r-stanheaders >=2.18.0"]));
+        assert_eq!(run, specs(&["r-stanheaders"]));
+
+        // lme4: a `LinkingTo` constraint stays out of `run`.
+        let (host, run) = requirements_of(&[
+            ("Depends", "Matrix", None),
+            ("LinkingTo", "Matrix", Some(">= 1.5-0")),
+        ]);
+        assert_eq!(host, specs(&["r-matrix >=1.5-0"]));
+        assert_eq!(run, specs(&["r-matrix"]));
+
+        // Seurat: of two lower bounds the higher one decides.
+        let (host, run) = requirements_of(&[
+            ("LinkingTo", "Rcpp", Some(">= 0.11.0")),
+            ("Imports", "Rcpp", Some(">= 1.0.7")),
+        ]);
+        assert_eq!(host, specs(&["r-rcpp >=1.0.7"]));
+        assert_eq!(run, specs(&["r-rcpp >=1.0.7"]));
+
+        // MatrixModels: a lower and an upper bound are both kept.
+        let (host, run) = requirements_of(&[
+            ("Imports", "Matrix", Some(">= 1.6-0")),
+            ("Imports", "Matrix", Some("< 1.8-0")),
+        ]);
+        assert_eq!(host, specs(&["r-matrix >=1.6-0,<1.8-0"]));
+        assert_eq!(run, specs(&["r-matrix >=1.6-0,<1.8-0"]));
+
+        // rstan: identical constraints, compared without whitespace.
+        let (host, run) = requirements_of(&[
+            ("LinkingTo", "StanHeaders", Some(">= 2.32.0")),
+            ("Imports", "StanHeaders", Some(">=2.32.0")),
+        ]);
+        assert_eq!(host, specs(&["r-stanheaders >=2.32.0"]));
+        assert_eq!(run, specs(&["r-stanheaders >=2.32.0"]));
+    }
+
+    /// Several constraints on one package give the strictest of them: the
+    /// highest lower bound and the lowest upper bound. Requested in the review
+    /// of Issue 2891 of rattler-build.
+    #[test]
+    fn the_strictest_constraints_of_a_package_are_kept() {
+        let strictest = |constraints: &[&str]| {
+            strictest_constraint(
+                &constraints
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let kept = |constraints: &[&str]| strictest(constraints).unwrap();
+
+        // Versions are compared by component, not as text (tibbletime).
+        assert_eq!(kept(&[">=1.0.9", ">=1.0.10"]), ">=1.0.10");
+        assert_eq!(kept(&[">=5.1.11.2", ">=5.1.11"]), ">=5.1.11.2");
+        // R separates components with `-` as well as `.` (stan4bart, lme4).
+        assert_eq!(kept(&[">=0.9-34", ">=0.9-20"]), ">=0.9-34");
+        assert_eq!(kept(&[">=1.5-0", ">=1.4.2"]), ">=1.5-0");
+        // `>` is stricter than `>=` of the same version, in either order.
+        assert_eq!(kept(&[">=1.2", ">1.2"]), ">1.2");
+        assert_eq!(kept(&[">1.2", ">=1.2"]), ">1.2");
+        assert_eq!(kept(&[">1.2", ">=1.3"]), ">=1.3");
+        // conda reads `2.26` and `2.26.0` as one version; the first is kept
+        // (ctsem).
+        assert_eq!(kept(&[">=2.26", ">=2.26.0"]), ">=2.26");
+        // A bound is kept as written: conda would print `1.01` as `1.1`.
+        assert_eq!(kept(&["<=1.01", "<=1.2"]), "<=1.01");
+        // An upper bound stays next to the lower bound (MatrixModels), and
+        // the lowest upper bound decides.
+        assert_eq!(kept(&[">=1.6-0", "<1.8-0"]), ">=1.6-0,<1.8-0");
+        assert_eq!(kept(&["<=2.0", "<2.0", "<3"]), "<2.0");
+        // A pin that the bounds allow replaces them.
+        assert_eq!(kept(&[">=1.0", "==1.2", "<2"]), "==1.2");
+        // Bounds that meet in one version allow that version.
+        assert_eq!(kept(&[">=1.2", "<=1.2"]), ">=1.2,<=1.2");
+        // An exclusion is kept as written.
+        assert_eq!(kept(&[">=1.0", "!=1.3", ">=1.2"]), ">=1.2,!=1.3");
+
+        // No version meets these.
+        for conflict in [
+            &[">=2.0", "<1.0"][..],
+            &[">=1.0", "<1.0"],
+            &[">1.0", "<=1.0"],
+            &["==1.0", "==1.1"],
+            &["==1.0", ">=1.1"],
+        ] {
+            assert!(strictest(conflict).is_err(), "{conflict:?}");
+        }
+        // Not one of R's comparisons with a version.
+        for unreadable in ["=>1.2", "1.2.*", ">=1.0,<2", ""] {
+            assert!(strictest(&[">=1.0", unreadable]).is_err(), "{unreadable}");
+        }
+    }
+
+    /// Constraints that no version can meet fail the generation, and the error
+    /// names both packages and the constraints.
+    #[test]
+    fn conflicting_constraints_of_a_package_are_an_error() {
+        let info = gmp_with_dependencies(&[
+            ("LinkingTo", "Rcpp", Some(">= 2.0")),
+            ("Imports", "Rcpp", Some("< 1.0")),
+        ]);
+        let error = package_info_to_recipe(&info, None, &RecipeOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "gmp requires Rcpp with constraints that cannot be combined (>=2.0, <1.0): no version is within `>=2.0` and `<1.0`"
+        );
+    }
+
     /// R-universe reports an unusable `_devurl` for some packages; the CRAN
     /// mirror in `_upstream` is always there to fall back on.
     #[test]
@@ -1487,7 +1791,8 @@ mod tests {
         let mut info = fixture("tinkr");
         for devurl in [None, Some(String::new()), Some("not a url".to_string())] {
             info._devurl = devurl.clone();
-            let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+            let (recipe, _) =
+                package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
             assert_eq!(
                 recipe.about.repository.as_deref(),
                 Some(info._upstream.as_str()),
@@ -1495,7 +1800,7 @@ mod tests {
             );
         }
         info._devurl = Some("https://github.com/ropensci/tinkr".to_string());
-        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
         assert_eq!(
             recipe.about.repository.as_deref(),
             Some("https://github.com/ropensci/tinkr")
@@ -1516,7 +1821,8 @@ mod tests {
             "  https://a.example",
         ] {
             info.URL = Some(urls.to_string());
-            let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+            let (recipe, _) =
+                package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
             assert_eq!(
                 recipe.about.homepage.as_deref(),
                 Some("https://a.example"),
@@ -1533,7 +1839,8 @@ mod tests {
         let mut info = fixture("tinkr");
         for urls in [None, Some(String::new()), Some(" ,\n".to_string())] {
             info.URL = urls.clone();
-            let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+            let (recipe, _) =
+                package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
             assert_eq!(
                 recipe.about.homepage.as_deref(),
                 Some("https://CRAN.R-project.org/package=tinkr"),
@@ -1541,7 +1848,7 @@ mod tests {
             );
         }
         info._user = "ropensci".to_string();
-        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
         assert_eq!(recipe.about.homepage, None);
     }
 
@@ -1556,7 +1863,7 @@ mod tests {
                 maintainers: cli_maintainers(&given),
                 staged_recipes: true,
             };
-            package_info_to_recipe(&info, None, &options).0
+            package_info_to_recipe(&info, None, &options).unwrap().0
         };
 
         let yaml = staged_recipe(&[]).to_string();
@@ -1579,7 +1886,7 @@ mod tests {
     #[test]
     fn maintainers_are_only_defaulted_on_the_command_line() {
         let info = fixture("tinkr");
-        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
         assert!(recipe.extra.recipe_maintainers.is_empty());
         assert!(!recipe.to_string().contains("extra:"));
 
@@ -1597,7 +1904,8 @@ mod tests {
         let info = fixture("tinkr");
         let without_runner = CranTarball::default();
         for tarball in [None, Some(&without_runner)] {
-            let (recipe, _) = package_info_to_recipe(&info, tarball, &RecipeOptions::default());
+            let (recipe, _) =
+                package_info_to_recipe(&info, tarball, &RecipeOptions::default()).unwrap();
             assert_eq!(recipe.tests.len(), 1, "only the `r:` test is expected");
             assert!(matches!(recipe.tests[0], Test::R(_)));
         }
@@ -1611,7 +1919,7 @@ mod tests {
         let mut info = fixture("tinkr");
         info.Description =
             "Does things as SUGGESTED by:\n- SUGGEST mode for reviewers\n- other modes".to_string();
-        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default());
+        let (recipe, _) = package_info_to_recipe(&info, None, &RecipeOptions::default()).unwrap();
         let yaml = recipe.to_string();
         assert!(
             yaml.contains("    - SUGGEST mode for reviewers\n"),
