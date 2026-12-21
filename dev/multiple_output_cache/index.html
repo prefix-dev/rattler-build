@@ -4436,7 +4436,7 @@ ignored values can still change the cache key if they change the rendered build
 plan, sources, or requirements. This means:</p>
 <ul>
 <li>Different variants produce different staging caches</li>
-<li>The staging build is only rerun when its relevant variant keys change</li>
+<li>Changing a variant key unused by the staging build does not invalidate its cache</li>
 <li>Inheriting packages can add their own variant dimensions (e.g. a <code>python</code>
   version) on top of the staging cache</li>
 </ul>
@@ -4445,6 +4445,9 @@ plan, sources, or requirements. This means:</p>
 package that additionally depends on <code>python</code> expands the matrix further (one
 package per <code>libfoo</code> × <code>python</code> combination), but the staging cache is reused
 across <code>python</code> variants.</p>
+<p>The staging cache also depends on channel order, <a href="../config/#multichannels">multichannel</a>
+grouping, channel priority, and solve strategy. For example, changing <code>-c a -c b</code>
+to <code>-c tools=a,b</code> can select a different build tool even though the URLs stay the same.</p>
 <h3 id="consistency-checks">Consistency checks<a class="headerlink" href="#consistency-checks" title="Permanent link">#</a></h3>
 <p>After all outputs are built, rattler-build warns when</p>
 <ul>

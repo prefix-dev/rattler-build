@@ -3807,6 +3807,9 @@ rattler-build build -c defaults=https://repo.anaconda.com/pkgs/main,https://repo
 
 When several configuration files define a multichannel with the same name, the definition of the later file replaces the earlier one.
 
+Request each multichannel only once per command.
+A member of a requested multichannel cannot also appear on its own or in another requested group, even if one entry uses a name and the other its URL.
+
 ## Exclude newer packages
 
 Set `exclude-newer` to exclude recently published packages when resolving dependencies for builds, publishing, tests, and debug setup:
@@ -4595,7 +4598,7 @@ ignored values can still change the cache key if they change the rendered build
 plan, sources, or requirements. This means:
 
 - Different variants produce different staging caches
-- The staging build is only rerun when its relevant variant keys change
+- Changing a variant key unused by the staging build does not invalidate its cache
 - Inheriting packages can add their own variant dimensions (e.g. a `python`
   version) on top of the staging cache
 
@@ -4604,6 +4607,10 @@ For example, if a staging output depends on `libfoo` and `libfoo` has variants
 package that additionally depends on `python` expands the matrix further (one
 package per `libfoo` × `python` combination), but the staging cache is reused
 across `python` variants.
+
+The staging cache also depends on channel order, [multichannel](config.md#multichannels)
+grouping, channel priority, and solve strategy. For example, changing `-c a -c b`
+to `-c tools=a,b` can select a different build tool even though the URLs stay the same.
 
 ### Consistency checks
 
@@ -8704,7 +8711,7 @@ session = DebugSession.create(
 print(f"Work directory:  {session.work_dir}")
 ```
 
-    Work directory:  /tmp/rattler_build_ad8b62e0e1167566/output/bld/rattler-build_debug-demo/work
+    Work directory:  /tmp/rattler_build_9293e70e077f13c6/output/bld/rattler-build_debug-demo/work
 
 
 ## Read the Build Script
@@ -8726,7 +8733,7 @@ for p in sorted(session.work_dir.iterdir()):
     set -e
     ## Start of bash preamble
     if [ -z ${CONDA_BUILD+x} ]; then
-        source "/tmp/rattler_build_ad8b62e0e1167566/output/bld/rattler-build_debug-demo/work/build_env.sh"
+        source "/tmp/rattler_build_9293e70e077f13c6/output/bld/rattler-build_debug-demo/work/build_env.sh"
     fi
     ## End of preamble
     # Trace each command as it runs so a failing line is visible (see #2264).
@@ -8771,7 +8778,7 @@ if result.stderr:
     + '[' -z x ']'
     + set -x
     + echo 'Hello from the build script!'
-    + mkdir -p /tmp/rattler_build_ad8b62e0e1167566/output/bld/rattler-build_debug-demo/host_env_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_plac/bin
+    + mkdir -p /tmp/rattler_build_9293e70e077f13c6/output/bld/rattler-build_debug-demo/host_env_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_placehold_plac/bin
     + echo 'hello from debug-demo'
     
 
@@ -8944,7 +8951,7 @@ print(f"Built: {built_package_path}")
     Version: 1.0.0
     
     Building package...
-    Built: /tmp/rattler_build_3cvmth6f/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda
+    Built: /tmp/rattler_build_z9rwms4d/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda
 
 
 ## Step 2: Loading a Package
@@ -8965,7 +8972,7 @@ print(f"\nString representation: {pkg!r}")
 
     Package Loaded Successfully!
     ============================================================
-    Path: /tmp/rattler_build_3cvmth6f/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda
+    Path: /tmp/rattler_build_z9rwms4d/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda
     Type: Package
     
     String representation: Package(test-demo-package-1.0.0-pyh4616a5c_0)
@@ -9020,7 +9027,7 @@ else:
     License:        MIT
     Arch:           None
     Platform:       None
-    Timestamp:      2026-12-14 14:16:33.880000+00:00
+    Timestamp:      2026-12-21 10:38:44.593000+00:00
     
     Archive Information
     ----------------------------------------
@@ -9062,10 +9069,10 @@ print(json.dumps(metadata_dict, indent=2, default=str))
       "constrains": [],
       "license": "MIT",
       "license_family": null,
-      "timestamp": "2026-12-14 14:16:33.880000+00:00",
+      "timestamp": "2026-12-21 10:38:44.593000+00:00",
       "arch": null,
       "platform": null,
-      "path": "/tmp/rattler_build_3cvmth6f/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda",
+      "path": "/tmp/rattler_build_z9rwms4d/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda",
       "archive_type": "conda",
       "filename": "test-demo-package-1.0.0-pyh4616a5c_0.conda"
     }
@@ -9430,11 +9437,11 @@ print(f"Identical (reproducible): {rebuild_result.is_identical}")
 
     Rebuilding Package
     ============================================================
-    Original package: /tmp/rattler_build_3cvmth6f/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda
-    Rebuilt package:  output/test-demo-package-1.0.0-pyh4616a5c_0-rebuilt-20261214-141637.conda
+    Original package: /tmp/rattler_build_z9rwms4d/output/noarch/test-demo-package-1.0.0-pyh4616a5c_0.conda
+    Rebuilt package:  output/test-demo-package-1.0.0-pyh4616a5c_0-rebuilt-20261221-103848.conda
     
-    Original SHA256:  ea161b8ba6a108034b73c0a897dc2c0ee764577d5163aca5c0a1747391b508f0
-    Rebuilt SHA256:   ea161b8ba6a108034b73c0a897dc2c0ee764577d5163aca5c0a1747391b508f0
+    Original SHA256:  c63e445ce60759d0489e4043cd2768cd8cf0457aa4246d9aa3e660a385df346e
+    Rebuilt SHA256:   c63e445ce60759d0489e4043cd2768cd8cf0457aa4246d9aa3e660a385df346e
     
     Identical (reproducible): True
 
@@ -9460,7 +9467,7 @@ print(f"Files:        {len(rebuilt_pkg.files)} files")
     Name:         test-demo-package
     Version:      1.0.0
     Build string: pyh4616a5c_0
-    Path:         output/test-demo-package-1.0.0-pyh4616a5c_0-rebuilt-20261214-141637.conda
+    Path:         output/test-demo-package-1.0.0-pyh4616a5c_0-rebuilt-20261221-103848.conda
     Files:        1 files
 
 
@@ -9656,7 +9663,7 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
 
     Building Example 1 packages...
     ============================================================
-    Recipe path: /tmp/rattler_build_t51pl_ck/recipe.yaml
+    Recipe path: /tmp/rattler_build_2tfilg8b/recipe.yaml
     
     Building variant 1/2
       Package: myproject-lib
@@ -9664,8 +9671,8 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
       Build string: hb0f4dca_0
 
 
-      Build complete in 0.70s!
-      Package: /tmp/rattler_build_t51pl_ck/output/linux-64/myproject-lib-2.0.0-hb0f4dca_0.conda
+      Build complete in 0.72s!
+      Package: /tmp/rattler_build_2tfilg8b/output/linux-64/myproject-lib-2.0.0-hb0f4dca_0.conda
       Variant: {'target_platform': 'linux-64'}
       Build log: 34 messages captured
     
@@ -9675,15 +9682,15 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
       Build string: hb0f4dca_0
 
 
-      Build complete in 0.31s!
-      Package: /tmp/rattler_build_t51pl_ck/output/linux-64/myproject-tools-2.0.0-hb0f4dca_0.conda
+      Build complete in 0.33s!
+      Package: /tmp/rattler_build_2tfilg8b/output/linux-64/myproject-tools-2.0.0-hb0f4dca_0.conda
       Variant: {'target_platform': 'linux-64'}
       Build log: 43 messages captured
     
     ============================================================
     Example 1 builds completed successfully!
     
-    Built packages are available in: /tmp/rattler_build_t51pl_ck/output
+    Built packages are available in: /tmp/rattler_build_2tfilg8b/output
 
 
 ## Example 2: Staging Outputs - Shared Build Artifacts
@@ -9870,7 +9877,7 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
 
     Building Example 2 packages (with staging)...
     ============================================================
-    Recipe path: /tmp/rattler_build_tupfjy0b/recipe.yaml
+    Recipe path: /tmp/rattler_build_rc4ghbye/recipe.yaml
     
     Building variant 1/2
       Package: compiled-project-python
@@ -9880,7 +9887,7 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
 
 
       Build complete in 0.35s!
-      Package: /tmp/rattler_build_tupfjy0b/output/linux-64/compiled-project-python-1.5.0-hb0f4dca_0.conda
+      Package: /tmp/rattler_build_rc4ghbye/output/linux-64/compiled-project-python-1.5.0-hb0f4dca_0.conda
       Variant: {'target_platform': 'linux-64'}
       Build log: 56 messages captured
     
@@ -9891,15 +9898,15 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
       Staging caches: ['shared-build']
 
 
-      Build complete in 0.39s!
-      Package: /tmp/rattler_build_tupfjy0b/output/linux-64/compiled-project-cli-1.5.0-hb0f4dca_0.conda
+      Build complete in 0.36s!
+      Package: /tmp/rattler_build_rc4ghbye/output/linux-64/compiled-project-cli-1.5.0-hb0f4dca_0.conda
       Variant: {'target_platform': 'linux-64'}
       Build log: 61 messages captured
     
     ============================================================
     Example 2 builds completed successfully!
     
-    Built packages are available in: /tmp/rattler_build_tupfjy0b/output
+    Built packages are available in: /tmp/rattler_build_rc4ghbye/output
 
 
 ## Summary
@@ -10640,7 +10647,7 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
 
     Building packages...
     ============================================================
-    Recipe path: /tmp/rattler_build_w8giwcru/recipe.yaml
+    Recipe path: /tmp/rattler_build_8f7austb/recipe.yaml
     
     Building variant 1/3
       Package: my-simple-package
@@ -10648,9 +10655,9 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
       Build string: np121py39h13fef27_0
 
 
-      Build complete in 1.31s!
-      Package: /tmp/rattler_build_w8giwcru/output/linux-64/my-simple-package-1.0.0-np121py39h13fef27_0.conda
-      Variant: {'numpy': '1.21', 'target_platform': 'linux-64', 'python': '3.9'}
+      Build complete in 1.38s!
+      Package: /tmp/rattler_build_8f7austb/output/linux-64/my-simple-package-1.0.0-np121py39h13fef27_0.conda
+      Variant: {'target_platform': 'linux-64', 'numpy': '1.21', 'python': '3.9'}
       Build log: 35 messages captured
     
       Build log details:
@@ -10661,9 +10668,9 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
         Adding 0 packages to subdir noarch.
         Successfully added 0 packages to subdir noarch.
         Writing repodata to noarch/repodata.json
-          Platform: linux-64 [2m[__unix=0=0, __linux=7.0.0=0, __glibc=2.43=0, __archspec=1=x86_64_v4][0m
+          Platform: linux-64 [2m[__unix=0=0, __linux=7.0.0=0, __glibc=2.43=0, __archspec=1=zen2][0m
           Channels: 
-           - file:///tmp/rattler_build_w8giwcru/output/
+           - file:///tmp/rattler_build_8f7austb/output/
         ... and 25 more messages
     
     Building variant 2/3
@@ -10672,8 +10679,8 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
       Build string: np122py310h27bf20f_0
 
 
-      Build complete in 1.14s!
-      Package: /tmp/rattler_build_w8giwcru/output/linux-64/my-simple-package-1.0.0-np122py310h27bf20f_0.conda
+      Build complete in 1.28s!
+      Package: /tmp/rattler_build_8f7austb/output/linux-64/my-simple-package-1.0.0-np122py310h27bf20f_0.conda
       Variant: {'python': '3.10', 'target_platform': 'linux-64', 'numpy': '1.22'}
       Build log: 36 messages captured
     
@@ -10696,9 +10703,9 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
       Build string: np123py311hadc6f11_0
 
 
-      Build complete in 0.82s!
-      Package: /tmp/rattler_build_w8giwcru/output/linux-64/my-simple-package-1.0.0-np123py311hadc6f11_0.conda
-      Variant: {'numpy': '1.23', 'target_platform': 'linux-64', 'python': '3.11'}
+      Build complete in 0.79s!
+      Package: /tmp/rattler_build_8f7austb/output/linux-64/my-simple-package-1.0.0-np123py311hadc6f11_0.conda
+      Variant: {'numpy': '1.23', 'python': '3.11', 'target_platform': 'linux-64'}
       Build log: 36 messages captured
     
       Build log details:
@@ -10717,7 +10724,7 @@ print(f"\nBuilt packages are available in: {result.output_dir}")
     ============================================================
     All builds completed successfully!
     
-    Built packages are available in: /tmp/rattler_build_w8giwcru/output
+    Built packages are available in: /tmp/rattler_build_8f7austb/output
 
 
 ## Summary

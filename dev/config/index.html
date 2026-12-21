@@ -4285,6 +4285,8 @@
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>rattler-build<span class="w"> </span>build<span class="w"> </span>-c<span class="w"> </span><span class="nv">defaults</span><span class="o">=</span>https://repo.anaconda.com/pkgs/main,https://repo.anaconda.com/pkgs/r
 </span></code></pre></div>
 <p>When several configuration files define a multichannel with the same name, the definition of the later file replaces the earlier one.</p>
+<p>Request each multichannel only once per command.
+A member of a requested multichannel cannot also appear on its own or in another requested group, even if one entry uses a name and the other its URL.</p>
 <h2 id="exclude-newer-packages">Exclude newer packages<a class="headerlink" href="#exclude-newer-packages" title="Permanent link">#</a></h2>
 <p>Set <code>exclude-newer</code> to exclude recently published packages when resolving dependencies for builds, publishing, tests, and debug setup:</p>
 <div class="language-toml highlight"><span class="filename">config.toml</span><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">exclude-newer</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;7d&quot;</span>
