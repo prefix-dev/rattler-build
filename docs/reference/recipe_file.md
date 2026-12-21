@@ -569,7 +569,10 @@ with the following fields (all optional):
 
     Every build and test script is launched through a native shell wrapper
     (`bash` on Unix, `cmd.exe` on Windows) that activates the build/host
-    prefixes and then invokes the chosen interpreter as a command.
+    prefixes and then invokes the chosen interpreter as a command. On Unix the
+    wrapper runs with the `bash` from the build environment (for a test without
+    `build` requirements, the test environment) when it has one, and with the
+    system `bash` otherwise.
 
     An interpreter that runs the build script is a build-time tool, so add it to
     `requirements.build` (for example `interpreter: nu` → `nushell`,

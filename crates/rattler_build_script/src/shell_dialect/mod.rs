@@ -403,6 +403,44 @@ endlocal & if %RB_SECTION_ERRORLEVEL% neq 0 exit /b %RB_SECTION_ERRORLEVEL%
         );
     }
 
+    /// The bash wrapper runs under the build prefix's `bash` when there is one,
+    /// never the host prefix's, and falls back to `bash` on `PATH` (#2865).
+    #[cfg(unix)]
+    #[test]
+    fn bash_wrapper_uses_build_prefix_bash() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (build, host) = (tmp.path().join("build"), tmp.path().join("host"));
+        let fake_bash = |prefix: &std::path::Path| {
+            fs_err::create_dir_all(prefix.join("bin")).unwrap();
+            let bash = prefix.join("bin/bash");
+            fs_err::write(&bash, "").unwrap();
+            fs_err::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+            bash
+        };
+        let context = ExecutionContext::separate(
+            RuntimeEnv::for_test(Subdir::Linux64),
+            &build,
+            Subdir::Linux64,
+            &host,
+            Subdir::Linux64,
+        );
+        let dialect = shell_dialect(Subdir::Linux64);
+        let script = std::path::Path::new("work/conda_build.sh");
+
+        fake_bash(&host);
+        assert_eq!(
+            dialect.command_to_run_script(script, &context).program,
+            "bash"
+        );
+
+        let build_bash = fake_bash(&build);
+        let command = dialect.command_to_run_script(script, &context);
+        assert_eq!(command.program, build_bash.to_string_lossy());
+        assert_eq!(command.args, ["work/conda_build.sh"]);
+    }
+
     #[test]
     fn quotes_only_when_needed() {
         let bash = shell::Bash::default().into();
