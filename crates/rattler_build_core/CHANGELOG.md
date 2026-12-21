@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.32](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.31...rattler_build_core-v0.2.32) - 2026-12-21
+
+### Fixed
+
+- forward OS and more system variables to isolated Windows build scripts ([#3036](https://github.com/prefix-dev/rattler-build/pull/3036))
+- *(packaging)* normalize '..' components in RATTLER_BUILD_PACKAGE_FILES paths ([#3037](https://github.com/prefix-dev/rattler-build/pull/3037))
+- preserve multichannel priority and invalidate staging caches when channels change ([#3030](https://github.com/prefix-dev/rattler-build/pull/3030))
+
 ## [0.2.31](https://github.com/prefix-dev/rattler-build/compare/rattler_build_core-v0.2.30...rattler_build_core-v0.2.31) - 2026-12-17
 
 ### Fixed
