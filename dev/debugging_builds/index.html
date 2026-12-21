@@ -4802,6 +4802,12 @@ build for the first time.</p>
 </span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>grep<span class="w"> </span>-i<span class="w"> </span>error<span class="w"> </span>conda_build.log
 </span><span id="__span-18-6"><a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a>grep<span class="w"> </span>-i<span class="w"> </span><span class="s2">&quot;undefined reference&quot;</span><span class="w"> </span>conda_build.log
 </span></code></pre></div>
+<p>In the build output, rattler-build replaces the paths of the host prefix, the
+build prefix and the work directory with <code>$PREFIX</code>, <code>$BUILD_PREFIX</code> and
+<code>$SRC_DIR</code> (<code>%PREFIX%</code> and so on on Windows), and secrets with <code>********</code>. In
+the terminal these substituted placeholders are shown in magenta, so you can
+tell them apart from a literal <code>$PREFIX</code> printed by the build. The log file
+contains plain text.</p>
 <h2 id="debugging-with-ai-agents">Debugging with AI Agents<a class="headerlink" href="#debugging-with-ai-agents" title="Permanent link">#</a></h2>
 <p>The <code>debug</code> subcommands are designed to work well with AI coding agents (Claude
 Code, Codex, etc.) that cannot use interactive shells. The key principle is:
