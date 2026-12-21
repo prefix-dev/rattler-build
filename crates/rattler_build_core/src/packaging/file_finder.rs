@@ -9,7 +9,7 @@ use std::{
 use tempfile::TempDir;
 use walkdir::WalkDir;
 
-use crate::metadata::Output;
+use crate::{metadata::Output, utils::to_lexical_absolute};
 
 use super::{PackagingError, file_mapper, normalize_path_for_comparison};
 use rattler_build_recipe::stage1::GlobVec;
@@ -219,11 +219,10 @@ impl Files {
 
         let mut new_files = HashSet::new();
         for path in paths {
-            let resolved = if path.is_absolute() {
-                path
-            } else {
-                prefix.join(path)
-            };
+            // Resolve relative entries against the prefix and collapse `.` and `..`
+            // components, so that e.g. `<prefix>/Library/../Lib/x` is recognised as
+            // living inside the prefix and `<prefix>/../x` is rejected.
+            let resolved = to_lexical_absolute(&path, prefix);
 
             if resolved.strip_prefix(prefix).is_err() {
                 return Err(PackagingError::PackageFileOutsidePrefix(resolved));
@@ -497,6 +496,33 @@ mod test {
         assert!(new_files.contains(&prefix.join("bin/foo")));
         assert!(new_files.contains(&prefix.join("bin/bar")));
         assert_eq!(files.prefix, prefix);
+    }
+
+    #[test]
+    fn test_files_from_paths_normalizes_parent_dir() {
+        let tempdir = tempfile::TempDir::new().unwrap();
+        let prefix = tempdir.path();
+
+        fs_err::create_dir_all(prefix.join("Library")).unwrap();
+        fs_err::create_dir_all(prefix.join("Lib")).unwrap();
+        fs_err::write(prefix.join("Lib/x"), b"x").unwrap();
+
+        let inputs = vec![prefix.join("Library/../Lib/x")];
+        let files = Files::from_paths(prefix, inputs, &Default::default(), None).unwrap();
+        assert!(files.new_files.contains(&prefix.join("Lib/x")));
+
+        // `..` that escapes the prefix is still rejected
+        let outside = tempfile::TempDir::new().unwrap();
+        fs_err::write(outside.path().join("e"), b"e").unwrap();
+        let sneaky = prefix
+            .join("..")
+            .join(outside.path().file_name().unwrap())
+            .join("e");
+        let err = Files::from_paths(prefix, vec![sneaky], &Default::default(), None).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::packaging::PackagingError::PackageFileOutsidePrefix(_)
+        ));
     }
 
     #[test]
