@@ -6,6 +6,7 @@ use std::{
 };
 
 use indicatif::{HumanBytes, MultiProgress, ProgressBar, ProgressStyle};
+use itertools::Itertools;
 use rattler::install::Placement;
 use rattler_build_recipe::stage1::{Dependency, Requirements};
 use rattler_build_types::{PinArgs, PinError};
@@ -1116,9 +1117,17 @@ pub(crate) async fn resolve_dependencies(
         constraints.extend(host_run_exports.weak_constraints.iter().cloned());
     }
 
+    // The same spec can come from more than one place, e.g. a run export that is
+    // inherited from a staging cache and also added by the host environment.
+    let unique = |deps: Vec<DependencyInfo>| -> Vec<DependencyInfo> {
+        deps.into_iter()
+            .unique_by(|dep| dep.spec().to_string())
+            .collect()
+    };
+
     let run_specs = FinalizedRunDependencies {
-        depends,
-        constraints,
+        depends: unique(depends),
+        constraints: unique(constraints),
         extra_depends,
         run_exports: rendered_run_exports,
     };
@@ -1156,9 +1165,33 @@ impl Output {
             .await
             .map_err(ResolveError::RefreshChannelError)?;
 
+        // A build fills `finalized_cache_dependencies` when it builds or restores
+        // the staging cache. Without a build (e.g. `--render-only --with-solve`)
+        // resolve the staging requirements here, so that the dependencies and run
+        // exports inherited from the staging cache are part of the result.
+        let mut output = self;
+        if output.finalized_cache_dependencies.is_none()
+            && let Some(inherits) = &output.recipe.inherits_from
+            && let Some(staging) = output
+                .recipe
+                .staging_caches
+                .iter()
+                .find(|s| s.name == inherits.cache_name)
+        {
+            let cache_dependencies = resolve_dependencies(
+                &staging.requirements,
+                &output,
+                &channels,
+                tool_configuration,
+                download_missing_run_exports,
+            )
+            .await?;
+            output.finalized_cache_dependencies = Some(cache_dependencies);
+        }
+
         let finalized_dependencies = resolve_dependencies(
-            self.recipe.requirements(),
-            &self,
+            output.recipe.requirements(),
+            &output,
             &channels,
             tool_configuration,
             download_missing_run_exports,
@@ -1166,10 +1199,8 @@ impl Output {
         .await?;
 
         // The output with the resolved dependencies
-        Ok(Output {
-            finalized_dependencies: Some(finalized_dependencies),
-            ..self.clone()
-        })
+        output.finalized_dependencies = Some(finalized_dependencies);
+        Ok(output)
     }
 
     /// Install the environments of the outputs. Assumes that the dependencies
