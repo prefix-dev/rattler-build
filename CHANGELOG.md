@@ -5,6 +5,70 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.82.0] - 2026-12-21
+### ✨ Highlights
+
+rattler-build now supports multichannels: a name that stands for several channels. Define them under `[multichannels]` in the configuration, or inline with `-c defaults=https://repo.anaconda.com/pkgs/main,https://repo.anaconda.com/pkgs/r`, and use the name anywhere a channel is accepted. Channel order and grouping are part of the staging cache key, so changing the channels rebuilds the staging cache. The package cache, network, repodata and concurrency settings are now also read from the configuration file.
+
+py-rattler-build now requires Python 3.11 or newer.
+
+Many fixes for staging outputs: builds order outputs by the requirements of the staging output they inherit, and `--up-to` and `pin_compatible` follow inherited run exports and requirements. `generate-recipe pypi` maps dependencies to conda-forge names with parselmouth, turns optional dependencies into `requirements.extras` groups, and handles more PyPI index quirks. In the terminal, substituted placeholders such as `$PREFIX` are shown in magenta so they can't be mistaken for literal text. On Windows, isolated build scripts now also receive `OS`, `PROCESSOR_LEVEL`, `PROCESSOR_REVISION` and the `ProgramFiles(Arm)` directories.
+
+### Breaking changes
+
+- py: Raise minimum Python version to 3.11 by @mini-1235 in [#3038](https://github.com/prefix-dev/rattler-build/pull/3038)
+
+### Features
+
+- Support multichannels by @wolfv in [#3024](https://github.com/prefix-dev/rattler-build/pull/3024)
+- Read package cache, network, repodata, and concurrency settings from the configuration by @wolfv in [#3025](https://github.com/prefix-dev/rattler-build/pull/3025)
+- Highlight substituted placeholders in the build output by @wolfv in [#3003](https://github.com/prefix-dev/rattler-build/pull/3003)
+
+### Fixes
+
+- Ignore rattler-build test files in strict package_contents tests by @wolfv in [#2969](https://github.com/prefix-dev/rattler-build/pull/2969)
+- Count SONAME symlinks in the package itself in linking checks by @chrisburr in [#2975](https://github.com/prefix-dev/rattler-build/pull/2975)
+- Change hash algorithm to SHA1 in variants.md by @nodtem66 in [#2984](https://github.com/prefix-dev/rattler-build/pull/2984)
+- Expand globs in absolute `license_file` paths by @lucascolley in [#2989](https://github.com/prefix-dev/rattler-build/pull/2989)
+- Report recipe errors in build.script instead of "Script failed to execute" by @tomaionescu in [#2974](https://github.com/prefix-dev/rattler-build/pull/2974)
+- Order builds by the requirements of inherited staging outputs by @tomaionescu in [#2973](https://github.com/prefix-dev/rattler-build/pull/2973)
+- Allow pin_compatible to resolve requirements from inherited staging output by @pb01ka in [#2978](https://github.com/prefix-dev/rattler-build/pull/2978)
+- test: Route only tested package to temp cache layer and limit concurrent downloads by @flferretti in [#2970](https://github.com/prefix-dev/rattler-build/pull/2970)
+- Try the next PyPI index when an sdist is missing by @pcbeingused33 in [#2979](https://github.com/prefix-dev/rattler-build/pull/2979)
+- Use package names for PyPI dependency tree lookups by @pcbeingused33 in [#2980](https://github.com/prefix-dev/rattler-build/pull/2980)
+- Use published PyPI source URL when shorthand fails by @pcbeingused33 in [#2981](https://github.com/prefix-dev/rattler-build/pull/2981)
+- Handle overlong host prefixes by @pcbeingused33 in [#2995](https://github.com/prefix-dev/rattler-build/pull/2995)
+- Preserve PyPI console scripts after blank lines by @pcbeingused33 in [#2992](https://github.com/prefix-dev/rattler-build/pull/2992)
+- Keep the PyPI tree version pin on the root package by @pcbeingused33 in [#2993](https://github.com/prefix-dev/rattler-build/pull/2993)
+- Follow run exports of inherited staging outputs with `--up-to` by @tomaionescu in [#2991](https://github.com/prefix-dev/rattler-build/pull/2991)
+- Map PyPI requirements to conda-forge names with parselmouth by @pcbeingused33 in [#2994](https://github.com/prefix-dev/rattler-build/pull/2994)
+- Include the error causes in py-rattler-build exceptions by @wolfv in [#3013](https://github.com/prefix-dev/rattler-build/pull/3013)
+- Disable error line wrapping for any CI value by @wolfv in [#3012](https://github.com/prefix-dev/rattler-build/pull/3012)
+- generate-recipe: Resolve LuaRocks rockspec revision for module/version by @pcbeingused33 in [#3008](https://github.com/prefix-dev/rattler-build/pull/3008)
+- Only use dynamic width for run dependencies when in an interactive terminal by @johanneskoester in [#3018](https://github.com/prefix-dev/rattler-build/pull/3018)
+- generate-recipe: Strip parentheses from legacy PyPI version specifiers by @pcbeingused33 in [#3014](https://github.com/prefix-dev/rattler-build/pull/3014)
+- Update rattler to 0.56 and accept dashed variant versions in `match` by @baszalmstra in [#3031](https://github.com/prefix-dev/rattler-build/pull/3031)
+- Preserve multichannel priority and invalidate staging caches when channels change by @Hofer-Julian in [#3030](https://github.com/prefix-dev/rattler-build/pull/3030)
+- packaging: Normalize '..' components in RATTLER_BUILD_PACKAGE_FILES paths by @pcbeingused33 in [#3037](https://github.com/prefix-dev/rattler-build/pull/3037)
+- Forward OS and more system variables to isolated Windows build scripts by @ssyunuss in [#3036](https://github.com/prefix-dev/rattler-build/pull/3036)
+- Run the bash build script with bash from the build environment by @tomaionescu in [#3007](https://github.com/prefix-dev/rattler-build/pull/3007)
+- List each R package once in CRAN recipes by @matthewfeickert in [#3017](https://github.com/prefix-dev/rattler-build/pull/3017)
+- generate-recipe: Handle PyPI extras as conda requirements by @pcbeingused33 in [#3006](https://github.com/prefix-dev/rattler-build/pull/3006)
+
+### Maintenance
+
+- Bump rattler crates by @baszalmstra in [#2985](https://github.com/prefix-dev/rattler-build/pull/2985)
+- Update rattler to 0.55.13 by @Hofer-Julian in [#3020](https://github.com/prefix-dev/rattler-build/pull/3020)
+- Update rattler to 0.55.15 by @Hofer-Julian in [#3028](https://github.com/prefix-dev/rattler-build/pull/3028)
+- deps: Bump windows-sys from 0.61 to 0.101 by @wolfv in [#3039](https://github.com/prefix-dev/rattler-build/pull/3039)
+
+### New Contributors
+* @nodtem66 made their first contribution in [#2984](https://github.com/prefix-dev/rattler-build/pull/2984)
+* @tomaionescu made their first contribution in [#2974](https://github.com/prefix-dev/rattler-build/pull/2974)
+* @flferretti made their first contribution in [#2970](https://github.com/prefix-dev/rattler-build/pull/2970)
+* @johanneskoester made their first contribution in [#3018](https://github.com/prefix-dev/rattler-build/pull/3018)
+* @ssyunuss made their first contribution in [#3036](https://github.com/prefix-dev/rattler-build/pull/3036)
+
 ## [0.81.0] - 2026-11-20
 ### ✨ Highlights
 

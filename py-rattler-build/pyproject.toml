@@ -5,7 +5,7 @@ build-backend = "maturin"
 
 [project]
 name = "py-rattler-build"
-version = "0.81.0"
+version = "0.82.0"
 requires-python = ">=3.11"
 description = "The fastest way to build conda packages programatically"
 readme = "README.md"
