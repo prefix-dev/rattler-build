@@ -1,5 +1,6 @@
 ---
 source: crates/rattler_build_recipe_generator/src/pypi.rs
+assertion_line: 1568
 expression: post_process_markers(recipe.to_string())
 ---
 schema_version: 1
@@ -37,8 +38,11 @@ requirements:
     - click >=8.1.3
     - blinker >=1.9
     # - importlib-metadata >=3.6 # python_version < "3.10"
-    # - asgiref >=3.2 # extra == "async"
-    # - python-dotenv # extra == "dotenv"
+  extras:
+    async:
+      - asgiref >=3.2
+    dotenv:
+      - python-dotenv
 
 tests:
   - python:
