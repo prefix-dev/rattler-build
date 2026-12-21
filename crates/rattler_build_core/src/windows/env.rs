@@ -96,6 +96,7 @@ pub fn default_env_vars_build(
         "ALLUSERSPROFILE",
         "APPDATA",
         "CommonProgramFiles",
+        "CommonProgramFiles(Arm)",
         "CommonProgramFiles(x86)",
         "CommonProgramW6432",
         "COMPUTERNAME",
@@ -109,6 +110,7 @@ pub fn default_env_vars_build(
         "PATHEXT",
         "ProgramData",
         "ProgramFiles",
+        "ProgramFiles(Arm)",
         "ProgramFiles(x86)",
         "ProgramW6432",
         "PROMPT",
@@ -126,6 +128,8 @@ pub fn default_env_vars_build(
         "PROCESSOR_ARCHITEW6432",
         "PROCESSOR_ARCHITECTURE",
         "PROCESSOR_IDENTIFIER",
+        "PROCESSOR_LEVEL",
+        "PROCESSOR_REVISION",
     ];
 
     for var in default_vars {
@@ -175,6 +179,9 @@ mod test {
         let runtime = RuntimeEnv::for_test(Subdir::Win64)
             .with_var("vs140comntools", "C:\\VS140")
             .with_var("OS", "Windows_NT")
+            .with_var("PROCESSOR_LEVEL", "6")
+            .with_var("PROCESSOR_REVISION", "9e0a")
+            .with_var("ProgramFiles(Arm)", "C:\\Program Files (Arm)")
             .with_var("BUILD", "injected-build");
         let vars = default_env_vars_build(&Subdir::Win64, &runtime);
 
@@ -186,6 +193,21 @@ mod test {
         assert_eq!(
             vars.get("OS").and_then(|value| value.as_deref()),
             Some("Windows_NT")
+        );
+        assert_eq!(
+            vars.get("PROCESSOR_LEVEL")
+                .and_then(|value| value.as_deref()),
+            Some("6")
+        );
+        assert_eq!(
+            vars.get("PROCESSOR_REVISION")
+                .and_then(|value| value.as_deref()),
+            Some("9e0a")
+        );
+        assert_eq!(
+            vars.get("ProgramFiles(Arm)")
+                .and_then(|value| value.as_deref()),
+            Some("C:\\Program Files (Arm)")
         );
         assert_eq!(
             vars.get("BUILD").and_then(|value| value.as_deref()),
