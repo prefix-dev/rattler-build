@@ -102,4 +102,5 @@ about:
   # and may not map to the correct SPDX license. Please verify:
   #   - BSD License
   license: BSD-3-Clause
+  repository: https://github.com/pallets/flask/
   documentation: https://flask.palletsprojects.com/
