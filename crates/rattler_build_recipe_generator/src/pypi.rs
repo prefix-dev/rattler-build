@@ -3,6 +3,8 @@ use clap::Parser;
 use miette::{IntoDiagnostic, WrapErr};
 use serde::Deserialize;
 use std::collections::HashMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::io::{Cursor, Read as _};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -270,6 +272,29 @@ fn parse_extra_marker(marker: &str) -> Option<&str> {
     None
 }
 
+/// Returns true if `req` has an environment marker gated on an `extra == ...`
+/// clause (simple or compound).
+#[cfg(not(target_arch = "wasm32"))]
+fn is_extra_requirement(req: &str) -> bool {
+    let (_, rest) = split_requirement(req);
+    let Some((_, marker)) = rest.split_once(';') else {
+        return false;
+    };
+    marker
+        .split(" and ")
+        .flat_map(|part| part.split(" or "))
+        .any(|part| parse_extra_marker(part.trim().trim_matches(['(', ')'])).is_some())
+}
+
+/// Normalize a PyPI package name according to PEP 503.
+fn normalize_pypi_name(name: &str) -> String {
+    name.to_lowercase()
+        .split(['-', '_', '.'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// If `req` is an optional dependency gated solely by `extra == "<group>"`,
 /// return `(group, match_spec)` for `requirements.extras`.
 ///
@@ -501,12 +526,7 @@ async fn conda_name(
     pypi_name: &str,
 ) -> Option<String> {
     // Normalize the name as in PEP 503, which the mapping files are named by.
-    let normalized = pypi_name
-        .to_lowercase()
-        .split(['-', '_', '.'])
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+    let normalized = normalize_pypi_name(pypi_name);
     let url = format!("{mapping_url}/{normalized}.json");
     let response = client
         .get(&url)
@@ -1090,12 +1110,25 @@ pub async fn generate_pypi_recipe_string(opts: &PyPIOpts) -> miette::Result<Stri
 ///
 /// If `opts.tree` is set, recursively generates recipes for runtime dependencies.
 #[cfg(not(target_arch = "wasm32"))]
-#[async_recursion::async_recursion]
 pub async fn generate_pypi_recipe(opts: &PyPIOpts) -> miette::Result<()> {
+    let mut visited = HashSet::new();
+    generate_pypi_recipe_recursive(opts, &mut visited).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[async_recursion::async_recursion]
+async fn generate_pypi_recipe_recursive(
+    opts: &PyPIOpts,
+    visited: &mut HashSet<String>,
+) -> miette::Result<()> {
+    visited.insert(normalize_pypi_name(&opts.package));
+
     tracing::info!("Generating recipe for {}", opts.package);
     let client = reqwest::Client::new();
 
     let metadata = fetch_pypi_metadata(opts, &client).await?;
+    visited.insert(normalize_pypi_name(&metadata.info.name));
+
     let recipe = create_recipe(opts, &metadata, &client).await?;
 
     let string = format!("{}", recipe);
@@ -1109,14 +1142,20 @@ pub async fn generate_pypi_recipe(opts: &PyPIOpts) -> miette::Result<()> {
 
     if opts.tree {
         for dep in metadata.info.requires_dist.unwrap_or_default() {
+            if is_extra_requirement(&dep) {
+                continue;
+            }
             let (dep, _) = split_requirement(&dep);
-            if !dep.is_empty() && !PathBuf::from(dep).exists() {
+            if dep.is_empty() || !visited.insert(normalize_pypi_name(dep)) {
+                continue;
+            }
+            if !PathBuf::from(dep).exists() {
                 let opts = PyPIOpts {
                     package: dep.to_string(),
                     version: None,
                     ..opts.clone()
                 };
-                generate_pypi_recipe(&opts).await?;
+                generate_pypi_recipe_recursive(&opts, visited).await?;
             }
         }
     }
@@ -1461,6 +1500,111 @@ mod tests {
             [
                 "/pypi/tree-test-root/3.0/json",
                 "/pypi/tree-test-dependency/json"
+            ]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_breaks_dependency_cycles() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, requires_dist) = match path {
+                "/pypi/tree-cycle-a/json" => ("tree-cycle-a", vec!["tree_cycle_b>=1.0"]),
+                "/pypi/tree_cycle_b/json" => ("tree_cycle_b", vec!["tree_cycle_a>=1.0"]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": name, "version": "1.0", "requires_dist": requires_dist},
+                "releases": {"1.0": [{
+                    "filename": format!("{name}-1.0.tar.gz"),
+                    "url": "/sdist.tar.gz",
+                    "digests": {}
+                }]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-cycle-a".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            generate_pypi_recipe(&opts),
+        )
+        .await
+        .expect("generate_pypi_recipe should terminate on dependency cycles")
+        .unwrap();
+
+        let requests = requested.lock().unwrap();
+        let metadata_paths: Vec<_> = requests
+            .iter()
+            .map(String::as_str)
+            .filter(|path| path.ends_with("/json"))
+            .collect();
+        assert_eq!(
+            metadata_paths,
+            ["/pypi/tree-cycle-a/json", "/pypi/tree_cycle_b/json"]
+        );
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn test_pypi_tree_skips_extra_dependencies() {
+        let (base_url, requested) = serve_http(|path| {
+            let (name, requires_dist) = match path {
+                "/pypi/tree-extra-root/json" => (
+                    "tree-extra-root",
+                    vec![
+                        "tree-extra-runtime>=1",
+                        "tree-extra-opt>=1; extra == \"dev\"",
+                        "tree-extra-compound>=1; python_version >= '3.9' and extra == 'test'",
+                        "tree-extra-paren-or>=1; (extra == \"dev\" or extra == \"test\")",
+                        "tree-extra-paren-and>=1; (python_version >= '3.9' and extra == 'dev')",
+                    ],
+                ),
+                "/pypi/tree-extra-runtime/json" => ("tree-extra-runtime", vec![]),
+                _ => return ("404 Not Found", String::new()),
+            };
+            let body = serde_json::json!({
+                "info": {"name": name, "version": "1.0", "requires_dist": requires_dist},
+                "releases": {"1.0": [{
+                    "filename": format!("{name}-1.0.tar.gz"),
+                    "url": "/sdist.tar.gz",
+                    "digests": {}
+                }]}
+            });
+            ("200 OK", body.to_string())
+        })
+        .await;
+
+        let opts = PyPIOpts {
+            package: "tree-extra-root".into(),
+            version: None,
+            write: false,
+            use_mapping: false,
+            tree: true,
+            pypi_index_urls: vec![format!("{base_url}/pypi")],
+        };
+        generate_pypi_recipe(&opts).await.unwrap();
+
+        let requests = requested.lock().unwrap();
+        let metadata_paths: Vec<_> = requests
+            .iter()
+            .map(String::as_str)
+            .filter(|path| path.ends_with("/json"))
+            .collect();
+        assert_eq!(
+            metadata_paths,
+            [
+                "/pypi/tree-extra-root/json",
+                "/pypi/tree-extra-runtime/json"
             ]
         );
     }
