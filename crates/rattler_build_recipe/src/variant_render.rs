@@ -28,7 +28,8 @@ use rattler_build_variant_config::VariantConfig;
 
 use crate::stage0::evaluate::ALWAYS_INCLUDED_VARS;
 use crate::stage1::{
-    Dependency, HashInfo, TestType, build::BuildString, requirements::IgnoreRunExports,
+    Dependency, HashInfo, StagingCache, TestType, build::BuildString,
+    requirements::IgnoreRunExports,
 };
 use crate::{
     stage0::{self, MultiOutputRecipe, Recipe as Stage0Recipe, SingleOutputRecipe},
@@ -448,7 +449,7 @@ fn build_recipe_graph(
     for (idx, recipe) in recipes.iter().enumerate() {
         let current_name = &recipe.package.name;
 
-        for dep_name in extract_dependency_names(recipe) {
+        for dep_name in extract_dependency_names(recipe, recipes, name_to_indices) {
             if &dep_name == current_name {
                 continue;
             }
@@ -816,6 +817,7 @@ fn stable_topological_sort(
 ) -> Result<Vec<RenderedVariant>, TopologicalSortError> {
     let mut sorted_variants = Vec::new();
     let mut added = vec![false; variants.len()];
+    let recipes: Vec<&Stage1Recipe> = variants.iter().map(|v| &v.recipe).collect();
 
     while sorted_variants.len() < variants.len() {
         let mut changed = false;
@@ -828,7 +830,7 @@ fn stable_topological_sort(
                     &variants,
                     name_to_indices,
                     &added,
-                    extract_dependency_names(&variants[index].recipe),
+                    extract_dependency_names(recipes[index], &recipes, name_to_indices),
                 )
             {
                 continue;
@@ -1302,21 +1304,29 @@ fn extract_soft_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_typ
 /// Collects build/host deps, pin_subpackage refs from run/run_exports, and
 /// *exact* pin_subpackage refs from run_constraints (non-exact constraints only
 /// pin a version, so they impose no build-order edge; see issue #2531).
+/// Staging requirements on an output that inherits that staging output are
+/// skipped, see [`inherits_staging_cache`].
 ///
 /// May contain duplicates, which is fine for graph construction.
-fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::PackageName> {
+fn extract_dependency_names(
+    recipe: &Stage1Recipe,
+    recipes: &[&Stage1Recipe],
+    name_to_indices: &BTreeMap<PackageName, Vec<usize>>,
+) -> Vec<PackageName> {
     let requirements = recipe.requirements();
 
     // Collect names from build/host dependencies (needed at build time),
     // including those of the staging caches that are built for this output.
     let build_host = requirements
         .build_host()
-        .chain(
-            recipe
-                .staging_caches
-                .iter()
-                .flat_map(|cache| cache.requirements.build_host()),
-        )
+        .chain(recipe.staging_caches.iter().flat_map(|cache| {
+            cache.requirements.build_host().filter(move |dep| {
+                matches!(dep, Dependency::PinSubpackage(_))
+                    || !dep.name().is_some_and(|name| {
+                        inherits_staging_cache(name, cache, recipes, name_to_indices)
+                    })
+            })
+        }))
         .filter_map(|dep| dep.name().cloned());
 
     // pin_subpackage refs in run/run_exports must be built first to resolve the
@@ -1350,6 +1360,34 @@ fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::P
         .chain(run_pin_subpackages)
         .chain(run_constraint_pin_subpackages)
         .collect()
+}
+
+/// Checks whether an output called `name` inherits from the staging `cache`.
+///
+/// The staging output is built before its inheritors, so its requirement on one
+/// of their names can only be satisfied by a package from a channel. Caches are
+/// compared by name and required packages, because unrelated recipes may reuse a
+/// staging name.
+fn inherits_staging_cache(
+    name: &PackageName,
+    cache: &StagingCache,
+    recipes: &[&Stage1Recipe],
+    name_to_indices: &BTreeMap<PackageName, Vec<usize>>,
+) -> bool {
+    let required_names = |cache: &StagingCache| -> Vec<PackageName> {
+        cache
+            .requirements
+            .build_host()
+            .filter_map(|dep| dep.name().cloned())
+            .collect()
+    };
+    name_to_indices.get(name).is_some_and(|indices| {
+        indices.iter().any(|&index| {
+            recipes[index].staging_caches.iter().any(|other| {
+                other.name == cache.name && required_names(other) == required_names(cache)
+            })
+        })
+    })
 }
 
 /// Helper function to create a JinjaConfig from RenderConfig
@@ -2640,6 +2678,55 @@ package:
             .map(|variant| variant.recipe.package.name.as_normalized())
             .collect();
         assert_eq!(names, vec!["package-c", "package-a"]);
+    }
+
+    /// A staging output cannot be built after the outputs that inherit it, so
+    /// a requirement on one of their names comes from a channel (issue #3045).
+    #[test]
+    fn test_topological_sort_ignores_staging_requirement_on_inheriting_output() {
+        let recipe_yaml = r#"
+recipe:
+  name: bootstrap
+  version: "99"
+
+outputs:
+  - staging:
+      name: compile
+    requirements:
+      build:
+        - compiler-b <99
+
+  - package:
+      name: compiler-a
+    inherit: compile
+
+  - package:
+      name: compiler-b
+    inherit: compile
+    requirements:
+      run:
+        - ${{ pin_subpackage("compiler-a", exact=True) }}
+"#;
+        let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe_yaml).unwrap();
+        let variant_config = VariantConfig::from_yaml_str("{}").unwrap();
+        let rendered =
+            render_recipe_with_variant_config(&stage0_recipe, &variant_config, RenderConfig::new())
+                .unwrap();
+
+        for up_to in [None, Some("compiler-b")] {
+            let sorted = topological_sort_by_dependencies(
+                rendered.clone(),
+                |variant| &variant.recipe,
+                up_to,
+                false,
+            )
+            .unwrap();
+            let names: Vec<_> = sorted
+                .iter()
+                .map(|variant| variant.recipe.package.name.as_normalized())
+                .collect();
+            assert_eq!(names, vec!["compiler-a", "compiler-b"]);
+        }
     }
 
     /// A staging requirement on a recipe that itself host-depends on the
