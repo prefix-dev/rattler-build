@@ -898,6 +898,32 @@ async fn select_source_url<'a>(
     }
 }
 
+/// Normalize a PyPI `project_urls` label per PEP 753 by lowercasing and
+/// stripping ASCII punctuation and whitespace.
+fn normalize_project_url_label(label: &str) -> String {
+    label
+        .chars()
+        .filter(|c| !c.is_ascii_punctuation() && !c.is_ascii_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Find the first non-empty URL in `project_urls` whose normalized label
+/// matches one of `candidates` (checked in priority order).
+fn find_project_url(urls: &HashMap<String, String>, candidates: &[&str]) -> Option<String> {
+    let normalized: HashMap<String, &str> = urls
+        .iter()
+        .filter_map(|(k, v)| {
+            let v = v.trim();
+            (!v.is_empty()).then(|| (normalize_project_url_label(k), v))
+        })
+        .collect();
+
+    candidates
+        .iter()
+        .find_map(|candidate| normalized.get(*candidate).map(|v| (*v).to_string()))
+}
+
 /// Create a `serialize::Recipe` from the provided options and PyPI metadata.
 pub async fn create_recipe(
     opts: &PyPIOpts,
@@ -1055,7 +1081,20 @@ pub async fn create_recipe(
     // Set metadata
     recipe.about.summary = metadata.info.summary.clone();
     recipe.about.description = metadata.info.description.clone();
-    recipe.about.homepage = metadata.info.home_page.clone();
+    recipe.about.homepage = metadata
+        .info
+        .home_page
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            metadata
+                .info
+                .project_urls
+                .as_ref()
+                .and_then(|urls| find_project_url(urls, &["homepage"]))
+        });
     if let Some(extracted) = extract_license(&metadata.info) {
         if let Some(warning) = &extracted.warning {
             tracing::warn!(
@@ -1070,8 +1109,9 @@ pub async fn create_recipe(
     }
 
     if let Some(urls) = &metadata.info.project_urls {
-        recipe.about.repository = urls.get("Source Code").cloned();
-        recipe.about.documentation = urls.get("Documentation").cloned();
+        recipe.about.repository =
+            find_project_url(urls, &["source", "repository", "sourcecode", "github"]);
+        recipe.about.documentation = find_project_url(urls, &["documentation", "docs"]);
     }
 
     Ok(recipe)
@@ -1810,6 +1850,118 @@ mod tests {
         assert_eq!(
             select_source_url(&client, &present_url, published_url).await,
             present_url
+        );
+    }
+
+    async fn create_recipe_for_test_urls(
+        home_page: Option<&str>,
+        project_urls: &[(&str, &str)],
+    ) -> serialize::Recipe {
+        let (base_url, _) = serve_http(|_| ("404 Not Found", String::new())).await;
+        let opts = PyPIOpts {
+            package: "example".into(),
+            version: Some("1.0.0".into()),
+            write: false,
+            use_mapping: false,
+            tree: false,
+            pypi_index_urls: vec![base_url.clone()],
+        };
+        let release = PyPiRelease {
+            filename: "example-1.0.0.tar.gz".into(),
+            url: format!("{base_url}/example-1.0.0.tar.gz"),
+            digests: HashMap::new(),
+        };
+        let metadata = PyPiMetadata {
+            info: PyPiInfo {
+                name: "example".into(),
+                version: "1.0.0".into(),
+                home_page: home_page.map(String::from),
+                project_urls: Some(
+                    project_urls
+                        .iter()
+                        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                        .collect(),
+                ),
+                ..Default::default()
+            },
+            urls: vec![release.clone()],
+            release,
+            wheel_url: None,
+        };
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        create_recipe(&opts, &metadata, &client).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_about_urls_fallback_to_pep753_project_urls() {
+        // Modern PyPI packages (e.g. flask, pytest) set home_page to null and
+        // use PEP 753 project_urls keys like "Source" and "Homepage".
+        let recipe = create_recipe_for_test_urls(
+            None,
+            &[
+                ("Homepage", "https://example.org/"),
+                ("Source", "https://github.com/example/pkg"),
+                ("Docs", "https://docs.example.org/"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            recipe.about.homepage.as_deref(),
+            Some("https://example.org/")
+        );
+        assert_eq!(
+            recipe.about.repository.as_deref(),
+            Some("https://github.com/example/pkg")
+        );
+        assert_eq!(
+            recipe.about.documentation.as_deref(),
+            Some("https://docs.example.org/")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_about_urls_case_and_punctuation_insensitive() {
+        // Packages like hypothesis use lowercase keys ("homepage", "source", "documentation").
+        let recipe = create_recipe_for_test_urls(
+            Some("  "),
+            &[
+                ("home-page", "https://example.org/"),
+                ("repository", "https://github.com/example/repo"),
+                ("documentation", "https://example.org/docs"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            recipe.about.homepage.as_deref(),
+            Some("https://example.org/")
+        );
+        assert_eq!(
+            recipe.about.repository.as_deref(),
+            Some("https://github.com/example/repo")
+        );
+        assert_eq!(
+            recipe.about.documentation.as_deref(),
+            Some("https://example.org/docs")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_about_urls_prefers_non_empty_home_page() {
+        let recipe = create_recipe_for_test_urls(
+            Some("https://legacy.example.org/"),
+            &[
+                ("Homepage", "https://project-url.example.org/"),
+                ("GitHub", "https://github.com/example/pkg"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            recipe.about.homepage.as_deref(),
+            Some("https://legacy.example.org/")
+        );
+        assert_eq!(
+            recipe.about.repository.as_deref(),
+            Some("https://github.com/example/pkg")
         );
     }
 }
