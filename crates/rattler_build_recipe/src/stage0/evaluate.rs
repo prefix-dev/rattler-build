@@ -3653,6 +3653,26 @@ impl Evaluate for crate::stage0::MultiOutputRecipe {
             }
         }
 
+        // Record which outputs inherit each staging cache. Names that cannot be
+        // evaluated are reported by the second pass, unless the output is skipped.
+        for output in &self.outputs {
+            let crate::stage0::Output::Package(output) = output else {
+                continue;
+            };
+            let cache_name = match &output.inherit {
+                crate::stage0::Inherit::CacheName(name) => name,
+                crate::stage0::Inherit::CacheWithOptions(inherit) => &inherit.from,
+                crate::stage0::Inherit::TopLevel => continue,
+            };
+            if let Ok(cache_name) = evaluate_string_value(cache_name, &context_with_vars)
+                && let Some(cache) = staging_caches.get_mut(&cache_name)
+                && let Ok(name) = evaluate_value_to_string(&output.package.name, &context_with_vars)
+                && let Ok(name) = PackageName::from_str(&name)
+            {
+                cache.inheritors.push(name);
+            }
+        }
+
         let mut evaluated_outputs = Vec::new();
 
         // Second pass: Evaluate package outputs only and set their staging cache dependencies

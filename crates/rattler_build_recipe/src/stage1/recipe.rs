@@ -2,6 +2,7 @@
 
 use indexmap::IndexMap;
 use rattler_build_jinja::Variable;
+use rattler_conda_types::PackageName;
 use serde::{Deserialize, Serialize};
 
 use super::{About, Build, Extra, Package, Requirements, Source, TestType};
@@ -37,6 +38,11 @@ pub struct StagingCache {
     /// Used variant - the subset of variant variables that were actually accessed
     #[serde(skip)]
     pub used_variant: std::collections::BTreeMap<rattler_build_types::NormalizedKey, Variable>,
+
+    /// Names of the outputs that inherit this staging cache, including skipped
+    /// ones. They are built after it, so they cannot provide its requirements.
+    #[serde(skip)]
+    pub inheritors: Vec<PackageName>,
 }
 
 impl StagingCache {
@@ -54,6 +60,7 @@ impl StagingCache {
             requirements,
             source,
             used_variant,
+            inheritors: Vec::new(),
         }
     }
 }
