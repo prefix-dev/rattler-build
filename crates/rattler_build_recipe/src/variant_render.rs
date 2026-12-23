@@ -18,7 +18,7 @@ use miette::Diagnostic;
 use petgraph::graph::{DiGraph, NodeIndex};
 use rattler_build_variant_config::VariantExpandError;
 use rattler_build_yaml_parser::ParseError;
-use rattler_conda_types::{NoArchType, PackageName, RepodataRevision};
+use rattler_conda_types::{MatchSpec, NoArchType, PackageName, RepodataRevision};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -448,15 +448,13 @@ fn build_recipe_graph(
     for (idx, recipe) in recipes.iter().enumerate() {
         let current_name = &recipe.package.name;
 
-        for dep_name in extract_dependency_names(recipe) {
-            if &dep_name == current_name {
+        for dependency in extract_build_order_dependencies(recipe) {
+            if dependency.name == current_name {
                 continue;
             }
 
-            if let Some(dep_indices) = name_to_indices.get(&dep_name) {
-                for &dep_idx in dep_indices {
-                    graph.add_edge(idx_to_node[dep_idx], idx_to_node[idx], ());
-                }
+            for dep_idx in dependency.providers(recipes, name_to_indices) {
+                graph.add_edge(idx_to_node[dep_idx], idx_to_node[idx], ());
             }
         }
     }
@@ -764,24 +762,24 @@ fn soft_dependencies_are_added(
 }
 
 /// Checks whether the best matching variant for each dependency was already emitted.
+///
+/// `dependencies` yields the variants that can provide each dependency.
 fn variant_dependencies_are_added(
     index: usize,
     variants: &[RenderedVariant],
-    name_to_indices: &BTreeMap<rattler_conda_types::PackageName, Vec<usize>>,
     added: &[bool],
-    dependency_names: impl IntoIterator<Item = rattler_conda_types::PackageName>,
+    dependencies: impl IntoIterator<Item = Vec<usize>>,
 ) -> bool {
     let current_name = &variants[index].recipe.package.name;
     let current_combination = &variants[index].full_combination;
 
-    dependency_names.into_iter().all(|dependency_name| {
-        if &dependency_name == current_name {
+    dependencies.into_iter().all(|dependency_indices| {
+        if dependency_indices.iter().any(|&dependency_index| {
+            &variants[dependency_index].recipe.package.name == current_name
+        }) {
             return true;
         }
 
-        let Some(dependency_indices) = name_to_indices.get(&dependency_name) else {
-            return true;
-        };
         let matching_dependency = if dependency_indices.len() <= 1 {
             dependency_indices.first().copied()
         } else {
@@ -816,6 +814,7 @@ fn stable_topological_sort(
 ) -> Result<Vec<RenderedVariant>, TopologicalSortError> {
     let mut sorted_variants = Vec::new();
     let mut added = vec![false; variants.len()];
+    let recipes: Vec<&Stage1Recipe> = variants.iter().map(|variant| &variant.recipe).collect();
 
     while sorted_variants.len() < variants.len() {
         let mut changed = false;
@@ -826,9 +825,10 @@ fn stable_topological_sort(
                 || !variant_dependencies_are_added(
                     index,
                     &variants,
-                    name_to_indices,
                     &added,
-                    extract_dependency_names(&variants[index].recipe),
+                    extract_build_order_dependencies(recipes[index])
+                        .iter()
+                        .map(|dependency| dependency.providers(&recipes, name_to_indices)),
                 )
             {
                 continue;
@@ -838,9 +838,10 @@ fn stable_topological_sort(
             if !variant_dependencies_are_added(
                 index,
                 &variants,
-                name_to_indices,
                 &added,
-                extract_soft_dependency_names(&variants[index].recipe),
+                extract_soft_dependency_names(recipes[index])
+                    .iter()
+                    .filter_map(|name| name_to_indices.get(name).cloned()),
             ) {
                 continue;
             }
@@ -1297,27 +1298,73 @@ fn extract_soft_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_typ
         .collect()
 }
 
-/// Extract the package names a recipe must be built after.
+/// A dependency that must be built before the recipe that has it, when one of
+/// the rendered recipes provides it.
+struct BuildOrderDependency<'a> {
+    name: &'a PackageName,
+    /// The requirement, unless it is a pin, which is matched by name only.
+    spec: Option<&'a MatchSpec>,
+}
+
+impl<'a> BuildOrderDependency<'a> {
+    fn new(dependency: &'a Dependency) -> Option<Self> {
+        Some(Self {
+            name: dependency.name()?,
+            spec: match dependency {
+                Dependency::Spec(spec) => Some(spec),
+                Dependency::PinSubpackage(_) | Dependency::PinCompatible(_) => None,
+            },
+        })
+    }
+
+    /// The indices of the recipes that can provide this dependency.
+    ///
+    /// A recipe whose version does not match the requirement cannot, so the
+    /// package has to come from a channel and does not affect the build order
+    /// (e.g. a compiler bootstrapped with its previous version, issue #3045).
+    /// Build strings may not be resolved yet and are not compared.
+    fn providers(
+        &self,
+        recipes: &[&Stage1Recipe],
+        name_to_indices: &BTreeMap<PackageName, Vec<usize>>,
+    ) -> Vec<usize> {
+        let version_spec = self.spec.and_then(|spec| spec.version.as_ref());
+        name_to_indices
+            .get(self.name)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&index| {
+                version_spec.is_none_or(|spec| spec.matches(&recipes[index].package.version))
+            })
+            .collect()
+    }
+}
+
+/// Extract the dependencies a recipe must be built after.
 ///
 /// Collects build/host deps, pin_subpackage refs from run/run_exports, and
 /// *exact* pin_subpackage refs from run_constraints (non-exact constraints only
 /// pin a version, so they impose no build-order edge; see issue #2531).
 ///
 /// May contain duplicates, which is fine for graph construction.
-fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::PackageName> {
+fn extract_build_order_dependencies(recipe: &Stage1Recipe) -> Vec<BuildOrderDependency<'_>> {
     let requirements = recipe.requirements();
 
-    // Collect names from build/host dependencies (needed at build time),
-    // including those of the staging caches that are built for this output.
+    // Build/host dependencies are needed at build time, including those of the
+    // staging caches that are built for this output. A staging output is built
+    // before the outputs that inherit it, so they can never provide its
+    // requirements (just like an output cannot provide its own).
     let build_host = requirements
         .build_host()
-        .chain(
-            recipe
-                .staging_caches
-                .iter()
-                .flat_map(|cache| cache.requirements.build_host()),
-        )
-        .filter_map(|dep| dep.name().cloned());
+        .chain(recipe.staging_caches.iter().flat_map(|cache| {
+            cache.requirements.build_host().filter(|dependency| {
+                matches!(dependency, Dependency::PinSubpackage(_))
+                    || !dependency
+                        .name()
+                        .is_some_and(|name| cache.inheritors.contains(name))
+            })
+        }));
 
     // pin_subpackage refs in run/run_exports must be built first to resolve the
     // pin. Plain run deps aren't needed at build time and may form cycles.
@@ -1325,30 +1372,21 @@ fn extract_dependency_names(recipe: &Stage1Recipe) -> Vec<rattler_conda_types::P
         .run
         .iter()
         .chain(requirements.run_exports.iter())
-        .filter_map(|dep| match dep {
-            Dependency::PinSubpackage(pin) => Some(pin.pin_subpackage.name.clone()),
-            _ => None,
-        });
+        .filter(|dependency| matches!(dependency, Dependency::PinSubpackage(_)));
 
     // Only *exact* run_constraints pins create an edge: they need the
     // constrained package's build string. Non-exact constraints only pin a
     // version (known from the recipe), so edging them produces false cycles
     // (e.g. openblas runs on libopenblas, libopenblas run-constrains openblas).
     // See https://github.com/prefix-dev/rattler-build/issues/2531.
-    let run_constraint_pin_subpackages =
-        requirements
-            .run_constraints
-            .iter()
-            .filter_map(|dep| match dep {
-                Dependency::PinSubpackage(pin) if pin.pin_subpackage.args.exact => {
-                    Some(pin.pin_subpackage.name.clone())
-                }
-                _ => None,
-            });
+    let run_constraint_pin_subpackages = requirements.run_constraints.iter().filter(|dependency| {
+        matches!(dependency, Dependency::PinSubpackage(pin) if pin.pin_subpackage.args.exact)
+    });
 
     build_host
         .chain(run_pin_subpackages)
         .chain(run_constraint_pin_subpackages)
+        .filter_map(BuildOrderDependency::new)
         .collect()
 }
 
@@ -2640,6 +2678,150 @@ package:
             .map(|variant| variant.recipe.package.name.as_normalized())
             .collect();
         assert_eq!(names, vec!["package-c", "package-a"]);
+    }
+
+    /// Renders `recipes` and returns the package names in build order.
+    fn build_order(recipes: &[&str], variants: &str) -> Result<Vec<String>, RenderError> {
+        let variant_config = VariantConfig::from_yaml_str(variants).unwrap();
+        let mut rendered = Vec::new();
+        for recipe in recipes {
+            let stage0_recipe = stage0::parse_recipe_or_multi_from_source(recipe).unwrap();
+            rendered.extend(render_recipe_with_variant_config(
+                &stage0_recipe,
+                &variant_config,
+                RenderConfig::new(),
+            )?);
+        }
+        let sorted =
+            topological_sort_by_dependencies(rendered, |variant| &variant.recipe, None, false)?;
+        Ok(sorted
+            .iter()
+            .map(|variant| variant.recipe.package.name.as_normalized().to_string())
+            .collect())
+    }
+
+    /// A compiler whose staging output needs `requirement`, and whose
+    /// `compiler-b` output has the keys in `compiler_b` and pins `compiler-a`.
+    fn bootstrap_recipe(requirement: &str, compiler_b: &str) -> String {
+        format!(
+            r#"
+recipe:
+  name: bootstrap
+  version: "99"
+
+outputs:
+  - staging:
+      name: compile
+    requirements:
+      build:
+        - {requirement}
+      host:
+        - python
+
+  - package:
+      name: compiler-a
+    inherit: compile
+
+  - package:
+      name: compiler-b
+{compiler_b}
+    requirements:
+      run:
+        - ${{{{ pin_subpackage("compiler-a", exact=True) }}}}
+"#
+        )
+    }
+
+    /// A requirement that the output built here does not match comes from a
+    /// channel, also when that output does not inherit the staging output
+    /// itself (issue #3045).
+    #[test]
+    fn test_build_order_ignores_requirements_on_other_versions() {
+        for compiler_b in ["    inherit: compile", ""] {
+            let recipe = bootstrap_recipe("compiler-b <99", compiler_b);
+            assert_eq!(
+                build_order(&[&recipe], "{}").unwrap(),
+                ["compiler-a", "compiler-b"]
+            );
+        }
+
+        // Without a bound the wrapper built here matches: a real cycle.
+        let recipe = bootstrap_recipe("compiler-b", "");
+        assert!(matches!(
+            build_order(&[&recipe], "{}"),
+            Err(RenderError::TopologicalSort(
+                TopologicalSortError::CycleDetected { .. }
+            ))
+        ));
+    }
+
+    /// The same holds for the requirements of an output itself.
+    #[test]
+    fn test_build_order_compares_versions_of_host_requirements() {
+        let consumer = |requirement: &str| {
+            format!("package: {{name: a, version: '1'}}\nrequirements: {{host: ['{requirement}']}}")
+        };
+        let provider = "package: {name: b, version: '2'}";
+        assert_eq!(
+            build_order(&[&consumer("b >=2"), provider], "{}").unwrap(),
+            ["b", "a"]
+        );
+        assert_eq!(
+            build_order(&[&consumer("b <2"), provider], "{}").unwrap(),
+            ["a", "b"]
+        );
+    }
+
+    /// Outputs that inherit a staging output cannot provide its requirements,
+    /// even without a version bound or when skipped for some variants.
+    #[test]
+    fn test_build_order_ignores_staging_requirement_on_inheritor() {
+        let recipe = bootstrap_recipe("compiler-b", "    inherit: compile");
+        assert_eq!(
+            build_order(&[&recipe], "{}").unwrap(),
+            ["compiler-a", "compiler-b"]
+        );
+
+        let recipe = bootstrap_recipe(
+            "compiler-b",
+            r#"    inherit: compile
+    build:
+      skip:
+        - match(python, "3.11.*")"#,
+        );
+        assert_eq!(
+            build_order(&[&recipe], "python: ['3.11.*', '3.12.*']").unwrap(),
+            ["compiler-a", "compiler-a", "compiler-b"]
+        );
+    }
+
+    /// A recipe with an equally named staging output and the same requirements
+    /// is still built after the compiler it needs.
+    #[test]
+    fn test_build_order_keeps_edge_between_equal_staging_names() {
+        let compiler = bootstrap_recipe("compiler-b", "    inherit: compile");
+        let app = r#"
+recipe:
+  name: app
+  version: "1"
+
+outputs:
+  - staging:
+      name: compile
+    requirements:
+      build:
+        - compiler-b
+      host:
+        - python
+
+  - package:
+      name: app
+    inherit: compile
+"#;
+        assert_eq!(
+            build_order(&[app, &compiler], "{}").unwrap(),
+            ["compiler-a", "compiler-b", "app"]
+        );
     }
 
     /// A staging requirement on a recipe that itself host-depends on the
