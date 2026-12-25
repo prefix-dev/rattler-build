@@ -20,6 +20,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::checks::SystemLibraryPatterns;
+
 /// The nature of a package
 #[derive(Debug, PartialEq, Eq)]
 pub enum PackageNature {
@@ -226,6 +228,11 @@ pub struct LibraryNameMap {
     /// Maps library filenames (e.g. "libz.so.1", "libz.1.dylib") to the
     /// package name that provides them.
     pub library_to_package: HashMap<String, PackageName>,
+
+    /// The system libraries of the staging cache's environments. They do not
+    /// belong to a run dependency, so they are kept apart from the packages.
+    #[serde(default)]
+    pub system_libraries: SystemLibraryPatterns,
 }
 
 impl LibraryNameMap {
@@ -245,7 +252,10 @@ impl LibraryNameMap {
             }
         }
 
-        Self { library_to_package }
+        Self {
+            library_to_package,
+            system_libraries: SystemLibraryPatterns::default(),
+        }
     }
 
     /// Look up a library path by extracting its filename and checking the map.

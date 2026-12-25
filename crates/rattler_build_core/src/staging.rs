@@ -23,7 +23,10 @@ use crate::{
     env_vars,
     metadata::{Output, build_reindexed_channels},
     packaging::Files,
-    post_process::package_nature::{LibraryNameMap, PrefixInfo},
+    post_process::{
+        checks::SystemLibraryPatterns,
+        package_nature::{LibraryNameMap, PrefixInfo},
+    },
     render::resolved_dependencies::{
         FinalizedDependencies, RunExportsDownload, install_environments, resolve_dependencies,
     },
@@ -325,7 +328,17 @@ impl Output {
         // packages so overlinking checks can attribute libraries even after
         // the staging cache's host deps are no longer installed.
         let prefix_info = PrefixInfo::from_prefix(self.prefix()).into_diagnostic()?;
-        let library_name_map = LibraryNameMap::from_prefix_info(&prefix_info);
+        let mut library_name_map = LibraryNameMap::from_prefix_info(&prefix_info);
+        // The same goes for the system libraries (e.g. the sysroot of the
+        // compiler). Use the host platform, like the cache key: the target
+        // platform of the output that builds the cache can be `noarch`.
+        library_name_map.system_libraries = SystemLibraryPatterns::from_environments(
+            finalized_dependencies.build.as_ref(),
+            &self.build_configuration.directories.build_prefix,
+            self.prefix(),
+            self.host_platform().platform,
+        )
+        .into_diagnostic()?;
 
         // Run the build script
         let target_platform = self.build_configuration.target_platform;
