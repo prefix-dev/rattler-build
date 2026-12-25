@@ -203,10 +203,11 @@ fn select_version(
             });
     }
 
-    // Find the latest non-dev version (the first one listed)
+    // Find the latest non-dev version (the first one listed). LuaRocks sorts `dev`, `scm`
+    // and `cvs` versions above all releases.
     versions
         .into_iter()
-        .find(|v| !v.contains("dev") && !v.contains("scm"))
+        .find(|v| !["dev", "scm", "cvs"].iter().any(|dev| v.contains(dev)))
         .map(str::to_string)
         .ok_or_else(|| miette::miette!("No stable versions found for module '{}'", module))
 }
@@ -561,6 +562,22 @@ mod tests {
         assert_eq!(select(Some("3.1.0-1")).unwrap(), "3.1.0-1");
         assert_eq!(select(None).unwrap(), "3.1.3-0");
         assert!(select(Some("9.9")).is_err());
+    }
+
+    #[test]
+    fn test_select_version_skips_development_versions() {
+        let page = r#"
+<a href="/modules/hisham/luafilesystem/scm-1">scm-1</a>
+<a href="/modules/hisham/luafilesystem/cvs-4">cvs-4</a>
+<a href="/modules/hisham/luafilesystem/cvs-3">cvs-3</a>
+<a href="/modules/hisham/luafilesystem/1.9.0-1">1.9.0-1</a>
+<a href="/modules/hisham/luafilesystem/1.8.0-1">1.8.0-1</a>
+"#;
+        let select = |v| select_version(page, "luafilesystem", v);
+        assert_eq!(select(None).unwrap(), "1.9.0-1");
+        // Development versions can still be requested explicitly
+        assert_eq!(select(Some("cvs")).unwrap(), "cvs-4");
+        assert_eq!(select(Some("cvs-3")).unwrap(), "cvs-3");
     }
 
     #[test]
