@@ -12,7 +12,7 @@ use crate::{
     post_process::{package_nature::PrefixInfo, relink::RelinkError},
 };
 
-use crate::render::resolved_dependencies::RunExportDependency;
+use crate::render::resolved_dependencies::{ResolvedDependencies, RunExportDependency};
 use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
 use rattler_conda_types::{PackageName, PrefixRecord, Subdir};
 use text_stub_library::TbdVersionedRecord;
@@ -411,86 +411,98 @@ fn add_osx_system_libs(
     Ok(())
 }
 
-fn add_windows_system_libs(
-    output: &Output,
-    allow_builder: &mut GlobSetBuilder,
-    deny_builder: &mut GlobSetBuilder,
-) -> Result<(), LinkingCheckError> {
-    // Load dsolists from both build and host prefixes.
-    let build_result = load_dsolists(
-        &output.build_configuration.directories.build_prefix,
-        &output.build_configuration.target_platform,
-    )?;
-    let host_result = load_dsolists(output.prefix(), &output.build_configuration.target_platform)?;
-
-    let (build_allow, build_deny) = build_result.unwrap_or_default();
-    let (host_allow, host_deny) = host_result.unwrap_or_default();
-
-    tracing::debug!(
-        "Loaded dsolists - build allow: {build_allow:#?}, build deny: {build_deny:#?}, host allow: {host_allow:#?}, host deny: {host_deny:#?}"
-    );
-
-    let mut all_allow: Vec<String> = build_allow.into_iter().chain(host_allow).collect();
-    let all_deny: Vec<String> = build_deny.into_iter().chain(host_deny).collect();
-
-    // Always add the system libraries
-    all_allow.push("C:/Windows/System32/**/*.dll".to_string());
-
-    let expanded_allow = expand_dsolist(&all_allow);
-    let expanded_deny = expand_dsolist(&all_deny);
-
-    for pattern in &expanded_allow {
-        allow_builder.add(GlobBuilder::new(pattern).case_insensitive(true).build()?);
-    }
-
-    for pattern in &expanded_deny {
-        deny_builder.add(GlobBuilder::new(pattern).case_insensitive(true).build()?);
-    }
-
-    Ok(())
+/// Glob patterns for the system libraries described by the packages installed in
+/// the build and host environments.
+///
+/// - Linux and Android: the shared libraries of the `sysroot_*` package.
+/// - Windows: the `dsolists.d` files (CEP-28).
+/// - macOS and iOS: empty, their libraries come from the SDK instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SystemLibraryPatterns {
+    /// Patterns of libraries that count as system libraries.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Patterns that take precedence over `allow`.
+    #[serde(default)]
+    pub deny: Vec<String>,
 }
 
-fn add_linux_system_libs(
-    output: &Output,
-    system_libs: &mut GlobSetBuilder,
-) -> Result<(), globset::Error> {
-    if let Some(sysroot_package) = output
-        .finalized_dependencies
-        .clone()
-        .expect("failed to get the finalized dependencies")
-        .build
-        .and_then(|deps| {
-            deps.resolved.into_iter().find(|v| {
-                v.identifier.identifier.name.starts_with(&format!(
-                    "sysroot_{}",
-                    output.build_configuration.target_platform
-                ))
-            })
+impl SystemLibraryPatterns {
+    /// Collect the patterns while the environments are still installed.
+    pub(crate) fn from_environments(
+        build_dependencies: Option<&ResolvedDependencies>,
+        build_prefix: &Path,
+        host_prefix: &Path,
+        platform: Subdir,
+    ) -> Result<Self, LinkingCheckError> {
+        if platform.is_osx() || platform.is_ios() {
+            Ok(Self::default())
+        } else if platform.is_windows() {
+            Self::from_dsolists(build_prefix, host_prefix, platform)
+        } else {
+            // Android falls through here: its `sysroot_android-*` package and `*.so*`
+            // libraries are discovered the same way as Linux.
+            Self::from_sysroot(build_dependencies, build_prefix, platform)
+        }
+    }
+
+    fn from_dsolists(
+        build_prefix: &Path,
+        host_prefix: &Path,
+        platform: Subdir,
+    ) -> Result<Self, LinkingCheckError> {
+        // Load dsolists from both build and host prefixes.
+        let (build_allow, build_deny) = load_dsolists(build_prefix, &platform)?.unwrap_or_default();
+        let (host_allow, host_deny) = load_dsolists(host_prefix, &platform)?.unwrap_or_default();
+
+        tracing::debug!(
+            "Loaded dsolists - build allow: {build_allow:#?}, build deny: {build_deny:#?}, host allow: {host_allow:#?}, host deny: {host_deny:#?}"
+        );
+
+        Ok(Self {
+            allow: build_allow.into_iter().chain(host_allow).collect(),
+            deny: build_deny.into_iter().chain(host_deny).collect(),
         })
-    {
+    }
+
+    fn from_sysroot(
+        build_dependencies: Option<&ResolvedDependencies>,
+        build_prefix: &Path,
+        platform: Subdir,
+    ) -> Result<Self, LinkingCheckError> {
+        let sysroot_name = format!("sysroot_{platform}");
+        let Some(sysroot_package) = build_dependencies.and_then(|deps| {
+            deps.resolved
+                .iter()
+                .find(|v| v.identifier.identifier.name.starts_with(&sysroot_name))
+        }) else {
+            return Ok(Self::default());
+        };
+
         let prefix_record_name = format!(
             "conda-meta/{}-{}-{}.json",
             sysroot_package.package_record.name.as_normalized(),
             sysroot_package.package_record.version,
             sysroot_package.package_record.build
         );
+        let record = PrefixRecord::from_path(build_prefix.join(prefix_record_name))?;
 
-        let sysroot_path = output
-            .build_configuration
-            .directories
-            .build_prefix
-            .join(prefix_record_name);
-        let record = PrefixRecord::from_path(sysroot_path).unwrap();
         let so_glob = Glob::new("*.so*")?.compile_matcher();
-        for file in record.files {
-            if let Some(file_name) = file.file_name()
-                && so_glob.is_match(file_name)
-            {
-                system_libs.add(Glob::new(&file_name.to_string_lossy())?);
-            }
-        }
+        let mut allow: Vec<String> = record
+            .files
+            .iter()
+            .filter_map(|file| file.file_name())
+            .filter(|file_name| so_glob.is_match(file_name))
+            .map(|file_name| file_name.to_string_lossy().into_owned())
+            .collect();
+        allow.sort();
+        allow.dedup();
+
+        Ok(Self {
+            allow,
+            deny: Vec::new(),
+        })
     }
-    Ok(())
 }
 
 /// System libraries configuration with allow and deny sets.
@@ -503,18 +515,53 @@ struct SystemLibs {
 fn find_system_libs(output: &Output) -> Result<SystemLibs, LinkingCheckError> {
     let mut allow_builder = GlobSetBuilder::new();
     let mut deny_builder = GlobSetBuilder::new();
-    let platform = &output.build_configuration.target_platform;
+    let platform = output.build_configuration.target_platform;
 
     if platform.is_osx() || platform.is_ios() {
         // iOS links against Mach-O system libraries and frameworks, so it uses the
         // same `.tbd` stub / framework discovery as macOS.
         add_osx_system_libs(output, &mut allow_builder)?;
-    } else if platform.is_windows() {
-        add_windows_system_libs(output, &mut allow_builder, &mut deny_builder)?;
     } else {
-        // Android falls through here: its `sysroot_android-*` package and `*.so*`
-        // libraries are discovered the same way as Linux.
-        add_linux_system_libs(output, &mut allow_builder)?;
+        let mut patterns = SystemLibraryPatterns::from_environments(
+            output
+                .finalized_dependencies
+                .as_ref()
+                .expect("failed to get the finalized dependencies")
+                .build
+                .as_ref(),
+            &output.build_configuration.directories.build_prefix,
+            output.prefix(),
+            platform,
+        )?;
+
+        // The environments of an inherited staging cache are gone by now, so use
+        // the patterns that were captured when the cache was built.
+        if let Some(staging) = &output.staging_library_name_map {
+            let staging = staging.system_libraries.clone();
+            patterns.allow.extend(staging.allow);
+            patterns.deny.extend(staging.deny);
+        }
+
+        if platform.is_windows() {
+            // Always add the system libraries
+            patterns
+                .allow
+                .push("C:/Windows/System32/**/*.dll".to_string());
+            patterns.allow = expand_dsolist(&patterns.allow);
+            patterns.deny = expand_dsolist(&patterns.deny);
+        }
+
+        let build_glob = |pattern: &str| {
+            GlobBuilder::new(pattern)
+                .case_insensitive(platform.is_windows())
+                .build()
+        };
+        for pattern in &patterns.allow {
+            allow_builder.add(build_glob(pattern)?);
+        }
+        for pattern in &patterns.deny {
+            deny_builder.add(build_glob(pattern)?);
+        }
     }
 
     Ok(SystemLibs {
@@ -786,6 +833,7 @@ pub fn perform_linking_checks(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::post_process::package_nature::LibraryNameMap;
     use fs_err;
 
     #[test]
@@ -1138,5 +1186,140 @@ mod tests {
         let result = validate_dsolist_files(tmp.path());
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("Failed to parse"));
+    }
+
+    /// Write the conda-meta record of a sysroot package into `prefix` and return
+    /// build dependencies that contain the package.
+    fn install_sysroot(prefix: &Path) -> ResolvedDependencies {
+        let record = serde_json::json!({
+            "name": "sysroot_linux-64",
+            "version": "2.28",
+            "build": "h4ee821c_9",
+            "build_number": 9,
+            "subdir": "noarch",
+            "fn": "sysroot_linux-64-2.28-h4ee821c_9.conda",
+            "url": "https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.28-h4ee821c_9.conda",
+            "channel": "https://conda.anaconda.org/conda-forge",
+            "files": [
+                "x86_64-conda-linux-gnu/sysroot/lib64/libc.so.6",
+                "x86_64-conda-linux-gnu/sysroot/usr/lib64/libc.so.6",
+                "x86_64-conda-linux-gnu/sysroot/usr/lib64/libm.so",
+                "x86_64-conda-linux-gnu/sysroot/usr/include/stdio.h"
+            ],
+        });
+        let conda_meta = prefix.join("conda-meta");
+        fs_err::create_dir_all(&conda_meta).unwrap();
+        fs_err::write(
+            conda_meta.join("sysroot_linux-64-2.28-h4ee821c_9.json"),
+            record.to_string(),
+        )
+        .unwrap();
+        serde_json::from_value(serde_json::json!({ "specs": [], "resolved": [record] })).unwrap()
+    }
+
+    #[test]
+    fn test_system_library_patterns_from_sysroot() {
+        let build = tempfile::tempdir().unwrap();
+        let host = tempfile::tempdir().unwrap();
+        let deps = install_sysroot(build.path());
+        let patterns = |deps, platform| {
+            SystemLibraryPatterns::from_environments(deps, build.path(), host.path(), platform)
+        };
+
+        let linux = patterns(Some(&deps), Subdir::Linux64).unwrap();
+        assert_eq!(linux.allow, vec!["libc.so.6", "libm.so"]);
+        assert!(linux.deny.is_empty());
+
+        // No sysroot for this platform, or no build dependencies at all.
+        for (deps, platform) in [
+            (Some(&deps), Subdir::LinuxAarch64),
+            (Some(&deps), Subdir::Osx64),
+            (None, Subdir::Linux64),
+        ] {
+            assert_eq!(
+                patterns(deps, platform).unwrap(),
+                SystemLibraryPatterns::default()
+            );
+        }
+
+        // A resolved sysroot without its conda-meta record is an error.
+        fs_err::remove_dir_all(build.path().join("conda-meta")).unwrap();
+        assert!(matches!(
+            patterns(Some(&deps), Subdir::Linux64),
+            Err(LinkingCheckError::Io(_))
+        ));
+    }
+
+    #[test]
+    fn test_system_library_patterns_from_dsolists() {
+        let build = tempfile::tempdir().unwrap();
+        let host = tempfile::tempdir().unwrap();
+        for (prefix, allow, deny) in [
+            (&build, "**/vcruntime140.dll", "**/ucrtbased.dll"),
+            (&host, "**/opengl32.dll", "**/msvcp140d.dll"),
+        ] {
+            let dsolists_dir = prefix.path().join("etc/conda-build/dsolists.d");
+            fs_err::create_dir_all(&dsolists_dir).unwrap();
+            let json = serde_json::json!({
+                "version": 1, "subdir": "win-64", "allow": [allow], "deny": [deny]
+            });
+            fs_err::write(dsolists_dir.join("test.json"), json.to_string()).unwrap();
+        }
+
+        let patterns = SystemLibraryPatterns::from_environments(
+            None,
+            build.path(),
+            host.path(),
+            Subdir::Win64,
+        )
+        .unwrap();
+        assert_eq!(
+            patterns.allow,
+            vec!["**/vcruntime140.dll", "**/opengl32.dll"]
+        );
+        assert_eq!(patterns.deny, vec!["**/ucrtbased.dll", "**/msvcp140d.dll"]);
+    }
+
+    /// The environments of the staging cache are not installed anymore, only the
+    /// patterns that were captured when it was built are left.
+    #[test]
+    fn test_find_system_libs_includes_staging_patterns() {
+        let mut output: Output = serde_yaml::from_str(include_str!(
+            "../../../../test-data/rendered_recipes/rich_recipe.yaml"
+        ))
+        .unwrap();
+        let mut system_libs = |platform, allow: &str, deny: &[&str]| {
+            output.build_configuration.target_platform = platform;
+            output.staging_library_name_map = Some(LibraryNameMap {
+                system_libraries: SystemLibraryPatterns {
+                    allow: vec![allow.to_string()],
+                    deny: deny.iter().map(|p| p.to_string()).collect(),
+                },
+                ..Default::default()
+            });
+            find_system_libs(&output).unwrap()
+        };
+
+        let linux = system_libs(Subdir::Linux64, "libc.so.6", &[]);
+        assert!(linux.allow.is_match("libc.so.6"));
+        assert!(!linux.allow.is_match("libz.so.1"));
+
+        let windows = system_libs(
+            Subdir::Win64,
+            "C:/Windows/System32/VCRUNTIME140.dll",
+            &["C:/Windows/System32/ucrtbased.dll"],
+        );
+        assert!(windows.allow.is_match("lib/vcruntime140.dll"));
+        assert!(windows.allow.is_match("C:/Windows/System32/kernel32.dll"));
+        assert!(windows.deny.is_match("C:/Windows/System32/UCRTBASED.dll"));
+    }
+
+    #[test]
+    fn test_library_name_map_without_system_libraries() {
+        // Written by a version that did not capture the system libraries.
+        let map: LibraryNameMap =
+            serde_json::from_str(r#"{"library_to_package": {"libz.so.1": "libzlib"}}"#).unwrap();
+        assert!(map.find_package(Path::new("libz.so.1")).is_some());
+        assert_eq!(map.system_libraries, SystemLibraryPatterns::default());
     }
 }

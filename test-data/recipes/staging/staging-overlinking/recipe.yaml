@@ -3,7 +3,9 @@
 # When a package inherits from a staging cache, the staging cache's host
 # dependencies (like zlib) are not installed in the prefix during the
 # overlinking check. The staging library name map must be used as a fallback
-# to resolve libraries to their providing packages.
+# to resolve libraries to their providing packages. The compiler is only in the
+# staging output too, so libc must be recognized as a system library from what
+# was captured when the staging cache was built.
 
 schema_version: 1
 
@@ -15,8 +17,6 @@ build:
   number: 0
   dynamic_linking:
     overlinking_behavior: error
-    missing_dso_allowlist:
-      - "libc*"
 
 outputs:
   - staging:

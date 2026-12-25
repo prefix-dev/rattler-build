@@ -851,19 +851,22 @@ def test_staging_overlinking(
     This test compiles a small C program that links against libz, packages it
     via a staging output with overlinking_behavior: error, and verifies the
     build succeeds (i.e. libz.so.1 is correctly attributed to zlib via the
-    staging library name map).
+    staging library name map, and libc.so.6 to the sysroot of the compiler,
+    which only the staging output requires).
     """
-    rattler_build.build(
-        recipes / "staging/staging-overlinking",
-        tmp_path,
-        extra_args=["--experimental"],
-    )
+    # The first run builds the cache, the second one restores it.
+    for _ in range(2):
+        rattler_build.build(
+            recipes / "staging/staging-overlinking",
+            tmp_path,
+            extra_args=["--experimental"],
+        )
 
-    pkg = get_extracted_package(tmp_path, "staging-overlinking-test")
-    if platform.system() == "Windows":
-        assert (pkg / "bin/test_zlib.exe").exists()
-    else:
-        assert (pkg / "bin/test_zlib").exists()
+        pkg = get_extracted_package(tmp_path, "staging-overlinking-test")
+        if platform.system() == "Windows":
+            assert (pkg / "bin/test_zlib.exe").exists()
+        else:
+            assert (pkg / "bin/test_zlib").exists()
 
 
 def test_staging_build_prefix_isolation(
