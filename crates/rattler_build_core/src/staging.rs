@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     env_vars,
     metadata::{Output, build_reindexed_channels},
-    packaging::Files,
+    packaging::{Files, file_mapper::filter_pyc},
     post_process::package_nature::{LibraryNameMap, PrefixInfo},
     render::resolved_dependencies::{
         FinalizedDependencies, RunExportsDownload, install_environments, resolve_dependencies,
@@ -427,6 +427,13 @@ impl Output {
             .filter_map(|file| {
                 // Skip directories (unless they are symlinks)
                 if file.is_dir() && !file.is_symlink() {
+                    return None;
+                }
+
+                // Skip `.pyc` files that the script compiled for installed packages.
+                // Packaging can only recognize them while those packages are in the
+                // prefix, which may not be the case in the inheriting outputs.
+                if filter_pyc(file, &new_files.old_files) {
                     return None;
                 }
 
