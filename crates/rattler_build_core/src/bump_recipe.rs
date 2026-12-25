@@ -559,6 +559,54 @@ fn reset_build_number(content: &str, build_num: &BuildNumber) -> String {
         .unwrap_or_else(|_| content.to_string())
 }
 
+/// Replace the value of every `version:` key that holds the old version, preserving
+/// quotes and formatting. Any other occurrence of the same text is left alone.
+///
+/// Returns `None` if there is no such key.
+fn replace_version_keys(content: &str, old_version: &str, new_version: &str) -> Option<String> {
+    let re = Regex::new(r#"(?m)(?:^|[\s{,])version:[ \t]*["']?([^"'\s,}#]+)"#).ok()?;
+    let mut result = String::with_capacity(content.len());
+    let mut last = 0;
+    for value in re.captures_iter(content).filter_map(|caps| caps.get(1)) {
+        // An unquoted `1.20` is parsed as the number `1.2`
+        let is_old_version = value.as_str() == old_version
+            || matches!(
+                serde_yaml::from_str(value.as_str()),
+                Ok(YamlValue::Number(n)) if n.to_string() == old_version
+            );
+        if is_old_version {
+            result.push_str(&content[last..value.start()]);
+            result.push_str(new_version);
+            last = value.end();
+        }
+    }
+    if last == 0 {
+        return None;
+    }
+    result.push_str(&content[last..]);
+    Some(result)
+}
+
+/// Replace a version that is spelled out in a URL, ignoring matches inside a longer
+/// number (e.g. `24` in `2024`).
+fn replace_version_in_url(url: &str, old_version: &str, new_version: &str) -> String {
+    let mut result = String::with_capacity(url.len());
+    let mut last = 0;
+    for (start, matched) in url.match_indices(old_version) {
+        let end = start + matched.len();
+        if url[..start].ends_with(|c: char| c.is_ascii_digit())
+            || url[end..].starts_with(|c: char| c.is_ascii_digit())
+        {
+            continue;
+        }
+        result.push_str(&url[last..start]);
+        result.push_str(new_version);
+        last = end;
+    }
+    result.push_str(&url[last..]);
+    result
+}
+
 /// Build a URL with a specific version using proper Jinja rendering
 ///
 /// This function uses the real Jinja rendering engine with the full context
@@ -677,10 +725,16 @@ pub async fn bump_recipe(
 
     // Build URLs with new version and fetch SHA256
     let mut new_sha256s = Vec::new();
+    let mut new_url_templates = Vec::new();
+    let mut any_url_changed = false;
 
     for url_template in &ctx.source_urls {
-        let new_url = build_url_with_version(url_template, &new_version, &ctx.raw_context)?;
+        let old_url = build_url_with_version(url_template, &old_version, &ctx.raw_context)?;
+        let new_url_template = replace_version_in_url(url_template, &old_version, &new_version);
+        let new_url = build_url_with_version(&new_url_template, &new_version, &ctx.raw_context)?;
         tracing::debug!("Resolved URL: {}", new_url);
+        any_url_changed |= new_url != old_url;
+        new_url_templates.push(new_url_template);
 
         tracing::info!("Fetching {}", new_url);
         let sha256 = fetch_sha256(client, &new_url).await?;
@@ -690,13 +744,29 @@ pub async fn bump_recipe(
         new_sha256s.push(sha256_str);
     }
 
+    if !any_url_changed {
+        tracing::warn!(
+            "No source URL changes between version {} and {}, please check the `source` section",
+            old_version,
+            new_version
+        );
+    }
+
     if !dry_run {
         // Read the recipe file content
         let mut content = fs::read_to_string(recipe_path)?;
 
-        // Simple string replacement: replace old version with new version
+        // Only replace the version itself and versions spelled out in a source URL: the
+        // same text can also be part of e.g. a `numpy >=1.2.0` requirement or a checksum.
         // This preserves all formatting, comments, etc.
-        content = content.replace(&old_version, &new_version);
+        content = replace_version_keys(&content, &old_version, &new_version).ok_or_else(|| {
+            BumpRecipeError::RecipeParse(format!(
+                "could not locate `version: {old_version}` in the recipe"
+            ))
+        })?;
+        for (old_url, new_url) in ctx.source_urls.iter().zip(&new_url_templates) {
+            content = content.replace(old_url, new_url);
+        }
 
         // Replace SHA256 checksums in order
         for (old_sha, new_sha) in ctx.sha256_checksums.iter().zip(new_sha256s.iter()) {
@@ -1026,5 +1096,154 @@ build:
         assert!(!result.contains("build_number: 7"));
         // The ${{ build_number }} reference should be preserved
         assert!(result.contains("${{ build_number }}"));
+    }
+
+    /// The body the test server returns for `path`, so that every URL has its own checksum
+    fn sha256_of_path(path: &str) -> String {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(path.as_bytes()))
+    }
+
+    /// Bump `recipe` to `new_version`. `BASE` in the recipe is the URL of a local server
+    /// that answers every request with the requested path.
+    async fn bump(recipe: &str, new_version: &str) -> Result<String, BumpRecipeError> {
+        use std::io::{BufRead, BufReader, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let mut request_line = String::new();
+                stream.read_line(&mut request_line).unwrap();
+                // Skip the headers, up to the empty line
+                let mut header = String::new();
+                while stream.read_line(&mut header).unwrap() > 2 {
+                    header.clear();
+                }
+                let path = request_line.split_whitespace().nth(1).unwrap();
+                write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{path}",
+                    path.len()
+                )
+                .unwrap();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let recipe_path = dir.path().join("recipe.yaml");
+        fs::write(&recipe_path, recipe.replace("BASE", &base)).unwrap();
+        let client = Client::builder().no_proxy().build().unwrap();
+        bump_recipe(
+            &recipe_path,
+            Some(new_version),
+            &client,
+            false,
+            false,
+            false,
+        )
+        .await?;
+        Ok(fs::read_to_string(&recipe_path)
+            .unwrap()
+            .replace(&base, "BASE"))
+    }
+
+    #[rstest::rstest]
+    #[case::same_version("1.2.0", "1.3.0", "numpy >=1.2.0")]
+    #[case::version_is_a_prefix("1.2", "1.3", "numpy >=1.21,<1.25")]
+    #[case::version_is_a_number("24", "25", "openssl 3.0.24")]
+    #[tokio::test]
+    async fn test_bump_recipe_keeps_other_requirements(
+        #[case] old_version: &str,
+        #[case] new_version: &str,
+        #[case] requirement: &str,
+    ) {
+        let recipe = |version: &str, sha256: &str| {
+            format!(
+                r#"context:
+  version: "{version}"
+
+package:
+  name: foo
+  version: ${{{{ version }}}}
+
+source:
+  url: BASE/foo-${{{{ version }}}}.tar.gz
+  sha256: {sha256}
+
+requirements:
+  run:
+    - {requirement}
+"#
+            )
+        };
+        // The old checksum contains the digits of every old version
+        let old = recipe(old_version, &format!("24{}", "1.2.0".repeat(12)));
+        let new = bump(&old, new_version).await.unwrap();
+        let new_sha256 = sha256_of_path(&format!("/foo-{new_version}.tar.gz"));
+        assert_eq!(new, recipe(new_version, &new_sha256));
+    }
+
+    #[rstest::rstest]
+    #[case::literal("/2024/foo-24.tar.gz", "/2024/foo-25.tar.gz")]
+    #[case::repeated("/24/24/foo.tar.gz", "/25/25/foo.tar.gz")]
+    #[tokio::test]
+    async fn test_bump_recipe_with_version_spelled_out_in_url(
+        #[case] old_path: &str,
+        #[case] new_path: &str,
+    ) {
+        let recipe = |version: &str, path: &str, sha256: &str| {
+            format!(
+                "context:\n  version: \"{version}\"\nsource:\n  url: BASE{path}\n  sha256: {sha256}\n"
+            )
+        };
+        let old = recipe("24", old_path, &"0".repeat(64));
+        let new = bump(&old, "25").await.unwrap();
+        assert_eq!(new, recipe("25", new_path, &sha256_of_path(new_path)));
+    }
+
+    #[tokio::test]
+    #[tracing_test::traced_test]
+    async fn test_bump_recipe_warns_if_no_url_changes() {
+        let recipe = "context:\n  version: 1.2.0\n  tag: foo-1.2.0\nsource:\n  url: BASE/${{ tag }}.tar.gz\n";
+        let new = bump(recipe, "1.3.0").await.unwrap();
+        assert_eq!(new, recipe.replace("version: 1.2.0", "version: 1.3.0"));
+        assert!(logs_contain("No source URL changes"));
+    }
+
+    #[rstest::rstest]
+    #[case::quoted("context:\n  version: '1.2'\n", "context:\n  version: '1.3'\n")]
+    // The unquoted 1.20 is a number, which is parsed as `1.2`
+    #[case::number("context:\n  version: 1.20 # x\n", "context:\n  version: 1.3 # x\n")]
+    #[case::crlf(
+        "context:\r\n  name: foo\r\n\r\n  version: 1.2\r\n",
+        "context:\r\n  name: foo\r\n\r\n  version: 1.3\r\n"
+    )]
+    #[case::flow_mapping(
+        "context: {name: foo, version: 1.2}\n",
+        "context: {name: foo, version: 1.3}\n"
+    )]
+    #[case::literal_package_version(
+        "context:\n  version: 1.2\npackage:\n  version: 1.2\n",
+        "context:\n  version: 1.3\npackage:\n  version: 1.3\n"
+    )]
+    #[case::other_versions(
+        "schema_version: 1.2\ncontext:\n  version: 1.2\n  old: {version: 1.21}\n",
+        "schema_version: 1.2\ncontext:\n  version: 1.3\n  old: {version: 1.21}\n"
+    )]
+    #[tokio::test]
+    async fn test_bump_recipe_version_formats(#[case] old: &str, #[case] new: &str) {
+        let source = "source:\n  url: BASE/foo-${{ version }}.tar.gz\n";
+        let bumped = bump(&format!("{old}{source}"), "1.3").await.unwrap();
+        assert_eq!(bumped, format!("{new}{source}"));
+    }
+
+    #[tokio::test]
+    async fn test_bump_recipe_version_not_located() {
+        let recipe =
+            "context:\n  version: >-\n    1.2\nsource:\n  url: BASE/${{ version }}.tar.gz\n";
+        let err = bump(recipe, "1.3").await.unwrap_err();
+        assert!(matches!(err, BumpRecipeError::RecipeParse(_)), "{err}");
     }
 }

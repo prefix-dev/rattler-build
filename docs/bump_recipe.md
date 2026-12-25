@@ -10,7 +10,7 @@ The `bump-recipe` command:
 2. Detects the version provider (GitHub, PyPI, crates.io) from the source URL
 3. Either uses a specified version or auto-detects the latest version from the provider
 4. Downloads the new source archive and computes its SHA256 checksum
-5. Updates the recipe file using simple string replacement (preserving formatting and comments)
+5. Updates the version, any version spelled out in a source URL, the SHA256 checksum and the build number in the recipe file (preserving formatting and comments)
 
 ## Basic usage
 
@@ -121,3 +121,4 @@ build:
 
 - The version must be defined as a literal value in the `context` section (not as a Jinja expression)
 - For generic URLs without a known provider, you must specify `--version` manually
+- The old version is not replaced in other places, such as a requirement on a sibling package. Use `${{ version }}` there
