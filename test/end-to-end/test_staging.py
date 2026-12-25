@@ -884,6 +884,65 @@ def test_staging_build_prefix_isolation(
         ).exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell commands")
+def test_staging_skips_pyc_of_installed_dependencies(
+    rattler_build: RattlerBuild, tmp_path: Path
+):
+    """A `.pyc` file that the staging script compiled for a module of an installed
+    dependency must not end up in an output that does not install that dependency."""
+    recipe = tmp_path / "recipe.yaml"
+    channel = tmp_path / "channel"
+    recipe.write_text(
+        """
+schema_version: 1
+package:
+  name: dependency
+  version: "1"
+build:
+  script: mkdir -p "$PREFIX/lib" && echo "x = 1" > "$PREFIX/lib/dependency.py"
+"""
+    )
+    rattler_build.build(recipe, channel, extra_args=["--test=skip"])
+
+    recipe.write_text(
+        """
+schema_version: 1
+recipe:
+  name: demo
+  version: "1"
+outputs:
+  - staging:
+      name: compile
+    requirements:
+      host: [dependency]
+    build:
+      script:
+        - test -f "$PREFIX/lib/dependency.py"
+        - mkdir -p "$PREFIX/lib/__pycache__"
+        - echo "x = 1" > "$PREFIX/lib/own.py"
+        - echo pyc > "$PREFIX/lib/__pycache__/own.cpython-314.pyc"
+        - echo pyc > "$PREFIX/lib/__pycache__/dependency.cpython-314.pyc"
+        - echo pyc > "$PREFIX/lib/dependency.pyc"
+  - package:
+      name: consumer
+      version: "1"
+    inherit: compile
+"""
+    )
+    output = tmp_path / "output"
+    # The first run builds the cache, the second one restores it.
+    for _ in range(2):
+        rattler_build.build(
+            recipe,
+            output,
+            custom_channels=[channel.as_uri()],
+            extra_args=["--test=skip"],
+        )
+        with tarfile.open(get_package(output, "consumer")) as package:
+            files = {name for name in package.getnames() if name.startswith("lib/")}
+        assert files == {"lib/own.py", "lib/__pycache__/own.cpython-314.pyc"}
+
+
 if __name__ == "__main__":
     # Allow running individual tests
     pytest.main([__file__, "-v"])
