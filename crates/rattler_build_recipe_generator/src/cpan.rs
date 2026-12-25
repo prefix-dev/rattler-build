@@ -619,9 +619,14 @@ make install"#
         ));
     }
 
-    // Add basic test - for simplicity, just use the distribution name converted to module format
-    // This works for most cases: DBI -> DBI, Perl-Tidy -> Perl::Tidy, etc.
-    let main_module = metadata.release.distribution.replace("-", "::");
+    // Add basic test that loads the main module. The distribution name can differ from it
+    // (libwww-perl -> LWP), so only derive the module from the name (Perl-Tidy -> Perl::Tidy)
+    // if MetaCPAN does not report one.
+    let main_module = metadata
+        .release
+        .main_module
+        .clone()
+        .unwrap_or_else(|| metadata.release.distribution.replace("-", "::"));
 
     recipe.tests.push(Test::Script(ScriptTest {
         script: vec![format!(
@@ -715,6 +720,55 @@ mod tests {
             Some("Apache-2.0 OR MIT".to_string())
         );
         assert_eq!(map_perl_license(&[]), None);
+    }
+
+    /// Generates a recipe for a minimal release and returns its test commands.
+    async fn generated_test_script(distribution: &str, main_module: Option<&str>) -> Vec<String> {
+        let release = serde_json::from_value(serde_json::json!({
+            "version": "1.0",
+            "status": "latest",
+            "archive": format!("{distribution}-1.0.tar.gz"),
+            "download_url": format!("https://cpan.metacpan.org/{distribution}-1.0.tar.gz"),
+            "date": "2025-01-01T00:00:00",
+            "author": "AUTHOR",
+            "distribution": distribution,
+            "name": format!("{distribution}-1.0"),
+            "main_module": main_module,
+        }))
+        .unwrap();
+        let opts = CpanOpts {
+            package: distribution.to_string(),
+            version: None,
+            write: false,
+            tree: false,
+        };
+        let metadata = CpanMetadata {
+            release,
+            modules: Vec::new(),
+        };
+
+        let recipe = create_cpan_recipe(&opts, &metadata).await.unwrap();
+        match recipe.tests.as_slice() {
+            [Test::Script(test)] => test.script.clone(),
+            _ => panic!("expected exactly one script test"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_cpan_recipe_test_loads_main_module() {
+        // The distribution is not always named after its module.
+        assert_eq!(
+            generated_test_script("libwww-perl", Some("LWP")).await,
+            [r#"perl -MLWP -e 'print "Module loaded successfully\n"'"#]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cpan_recipe_test_falls_back_to_distribution_name() {
+        assert_eq!(
+            generated_test_script("Perl-Tidy", None).await,
+            [r#"perl -MPerl::Tidy -e 'print "Module loaded successfully\n"'"#]
+        );
     }
 
     #[tokio::test]
