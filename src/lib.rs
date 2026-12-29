@@ -924,11 +924,10 @@ pub async fn skip_noarch(
     Ok(outputs)
 }
 
-/// Runs test.
-pub async fn run_test(
+fn configure_test(
     test_data: TestData,
     fancy_log_handler: Option<LoggingOutputHandler>,
-) -> miette::Result<()> {
+) -> miette::Result<(PathBuf, tempfile::TempDir, TestConfiguration)> {
     let exclude_newer = config::exclude_newer::resolve(
         test_data.common.exclude_newer.as_ref(),
         test_data.exclude_newer,
@@ -990,6 +989,15 @@ pub async fn run_test(
         env_isolation: rattler_build_script::EnvironmentIsolation::default(),
     };
 
+    Ok((package_file, tempdir, test_options))
+}
+
+/// Run the packaged tests.
+pub async fn run_test(
+    test_data: TestData,
+    fancy_log_handler: Option<LoggingOutputHandler>,
+) -> miette::Result<()> {
+    let (package_file, _tempdir, test_options) = configure_test(test_data, fancy_log_handler)?;
     let package_name = package_file
         .file_name()
         .ok_or_else(|| miette::miette!("Could not get file name from package file"))?

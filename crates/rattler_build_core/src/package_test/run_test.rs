@@ -315,6 +315,30 @@ async fn legacy_tests_from_folder(
     Ok((test_folder, tests))
 }
 
+fn read_legacy_test_dependencies(test_folder: &Path) -> Result<Vec<MatchSpec>, TestError> {
+    let path = test_folder.join("test_time_dependencies.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let specs: Vec<String> = serde_json::from_str(&fs::read_to_string(path)?)?;
+    specs
+        .iter()
+        .map(|spec| MatchSpec::from_str(spec, ParseStrictness::Lenient).map_err(TestError::from))
+        .collect()
+}
+
+fn read_modern_tests(path: &Path, test_index: Option<usize>) -> Result<Vec<TestType>, TestError> {
+    let tests: Vec<TestType> = serde_yaml::from_str(&fs::read_to_string(path)?)?;
+    if let Some(index) = test_index {
+        let len = tests.len();
+        let test = tests.into_iter().nth(index).ok_or_else(|| {
+            TestError::TestFailed(format!("Test index {index} out of range (0..{len})"))
+        })?;
+        return Ok(vec![test]);
+    }
+    Ok(tests)
+}
+
 /// The configuration for a test
 #[derive(Clone)]
 pub struct TestConfiguration {
@@ -643,17 +667,7 @@ pub async fn run_test(
 
         tracing::info!("Creating test environment in '{}'", prefix.display());
 
-        let test_dep_json = PathBuf::from("info/test/test_time_dependencies.json");
-        let test_dependencies: Vec<String> = if package_folder.join(&test_dep_json).exists() {
-            serde_json::from_str(&fs::read_to_string(package_folder.join(&test_dep_json))?)?
-        } else {
-            Vec::new()
-        };
-
-        let mut dependencies: Vec<MatchSpec> = test_dependencies
-            .iter()
-            .map(|s| MatchSpec::from_str(s, ParseStrictness::Lenient))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut dependencies = read_legacy_test_dependencies(&package_folder.join("info/test"))?;
 
         let match_spec = match_spec_for_identifier(&pkg.identifier)?;
         dependencies.push(match_spec);
@@ -699,25 +713,10 @@ pub async fn run_test(
     }
 
     if has_modern_tests {
-        let tests = fs::read_to_string(package_folder.join("info/tests/tests.yaml"))?;
-        let tests: Vec<TestType> = serde_yaml::from_str(&tests)?;
-
-        if let Some(test_index) = config.test_index
-            && test_index >= tests.len()
-        {
-            return Err(TestError::TestFailed(format!(
-                "Test index {} out of range (0..{})",
-                test_index,
-                tests.len()
-            )));
-        }
-
-        let tests = if let Some(test_index) = config.test_index {
-            vec![tests[test_index].clone()]
-        } else {
-            tests
-        };
-
+        let tests = read_modern_tests(
+            &package_folder.join("info/tests/tests.yaml"),
+            config.test_index,
+        )?;
         for test in tests {
             let test_prefix = TempDir::with_prefix_in(
                 format!("test_{}", pkg.identifier.name),
