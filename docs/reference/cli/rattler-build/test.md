@@ -25,6 +25,8 @@ rattler-build test [OPTIONS] --package-file <PACKAGE_FILE>
 :  The index of the test to run. This is used to run a specific test from the package
 - <a id="arg---render-only" href="#arg---render-only">`--render-only`</a>
 :  Print the packaged tests as JSON without creating a test environment or running tests
+- <a id="arg---with-solve" href="#arg---with-solve">`--with-solve`</a>
+:  Solve the test environments and print the packages that would be installed
 - <a id="arg---experimental" href="#arg---experimental">`--experimental`</a>
 :  Enable experimental features
 <br>**env**: `RATTLER_BUILD_EXPERIMENTAL`

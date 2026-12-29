@@ -1270,6 +1270,10 @@ pub struct TestOpts {
     #[arg(long)]
     pub render_only: bool,
 
+    /// Solve the test environments and print the packages that would be installed.
+    #[arg(long, requires("render_only"))]
+    pub with_solve: bool,
+
     /// Common options.
     #[clap(flatten)]
     pub common: CommonOpts,
@@ -1284,6 +1288,7 @@ pub struct TestData {
     pub common: CommonData,
     pub test_index: Option<usize>,
     pub render_only: bool,
+    pub with_solve: bool,
     pub exclude_newer: Option<rattler_solve::ExcludeNewer>,
 }
 
@@ -1299,6 +1304,7 @@ impl TestData {
             CommonData::from_opts_and_config(value.common, config.unwrap_or_default()),
         );
         test_data.render_only = value.render_only;
+        test_data.with_solve = value.with_solve;
         test_data
     }
 
@@ -1316,6 +1322,7 @@ impl TestData {
             compression_threads,
             test_index,
             render_only: false,
+            with_solve: false,
             common,
             exclude_newer: None,
         }

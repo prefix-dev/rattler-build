@@ -992,19 +992,32 @@ fn configure_test(
     Ok((package_file, tempdir, test_options))
 }
 
-/// Run the packaged tests or print their definitions.
+async fn render_only_tests(
+    test_data: TestData,
+    fancy_log_handler: Option<LoggingOutputHandler>,
+) -> miette::Result<String> {
+    if !test_data.with_solve {
+        let tests = package_test::render_tests(&test_data.package_file, test_data.test_index)
+            .await
+            .map_err(|e| e.into_report())?;
+        return serde_json::to_string_pretty(&tests).into_diagnostic();
+    }
+
+    let (package_file, _tempdir, test_options) = configure_test(test_data, fancy_log_handler)?;
+    let environments = package_test::solve_test_environments(&package_file, &test_options)
+        .await
+        .map_err(|e| e.into_report())?;
+    serde_json::to_string_pretty(&environments).into_diagnostic()
+}
+
+/// Run the packaged tests or print a preview, optionally with solved dependencies.
 pub async fn run_test(
     test_data: TestData,
     fancy_log_handler: Option<LoggingOutputHandler>,
 ) -> miette::Result<()> {
     if test_data.render_only {
-        let tests = package_test::render_tests(&test_data.package_file, test_data.test_index)
-            .await
-            .map_err(|e| e.into_report())?;
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&tests).into_diagnostic()?
-        );
+        let rendered = render_only_tests(test_data, fancy_log_handler).await?;
+        println!("{rendered}");
         return Ok(());
     }
 

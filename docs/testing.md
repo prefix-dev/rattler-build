@@ -129,13 +129,18 @@ executed in this newly-created environment.
 If you inspect the package contents, you would find the test files under
 `info/test/*`.
 
-Use `--render-only` to print the packaged test definitions as a JSON array.
-It accepts both package archives and extracted package directories.
+To see which packages would be installed in each test environment, add
+`--render-only --with-solve`. Rattler-Build solves against the configured
+channels and prints a JSON array with the selected package names, versions,
+builds, and transitive dependencies for each environment. It skips installation
+and script execution.
 
 ```bash
-rattler-build test --package-file ./xtensor-0.24.6-h60d57d3_0.tar.bz2 --render-only
+rattler-build test --package-file ./xtensor-0.24.6-h60d57d3_0.tar.bz2 --render-only --with-solve
 ```
 
+Use `--render-only` by itself to print the packaged test definitions without
+solving. Both modes accept package archives and extracted package directories.
 Use `--test-index 0` to select the first test from `info/tests/tests.yaml`.
 Legacy conda-build tests for the current platform are included regardless of the
 index.
