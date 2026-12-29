@@ -45,8 +45,12 @@ use walkdir::WalkDir;
 use rattler_cache::package_cache::PackageCacheLayer;
 
 use crate::{
-    env_vars, metadata::PlatformWithVirtualPackages, render::solver::create_environment,
-    source::copy_dir::CopyDir, tool_configuration, utils::remove_dir_all_force,
+    env_vars,
+    metadata::PlatformWithVirtualPackages,
+    render::solver::{install_packages, solve_environment},
+    source::copy_dir::CopyDir,
+    tool_configuration,
+    utils::remove_dir_all_force,
 };
 
 /// Builds a `MatchSpec` that exactly matches the just-built artifact from its
@@ -373,6 +377,63 @@ pub struct TestConfiguration {
     pub env_isolation: EnvironmentIsolation,
 }
 
+#[derive(Clone, Copy)]
+enum TestEnvironmentKind {
+    /// Build tools used by a command test.
+    Build,
+    /// The package under test and its runtime and test dependencies.
+    Run,
+    /// The compatibility solve for the downstream package and the package under test.
+    Downstream,
+}
+
+struct TestEnvironments<'a> {
+    config: &'a TestConfiguration,
+    package: &'a CondaArchiveIdentifier,
+}
+
+impl TestEnvironments<'_> {
+    async fn prepare(
+        &self,
+        kind: TestEnvironmentKind,
+        specs: &[MatchSpec],
+        prefix: &Path,
+    ) -> miette::Result<Vec<RepoDataRecord>> {
+        let config = self.config;
+        let platform = match kind {
+            TestEnvironmentKind::Run => config
+                .host_platform
+                .as_ref()
+                .unwrap_or(&config.current_platform),
+            TestEnvironmentKind::Build | TestEnvironmentKind::Downstream => {
+                &config.current_platform
+            }
+        };
+        let packages = solve_environment(
+            "test",
+            specs,
+            platform,
+            &config.channels,
+            &config.tool_configuration,
+            config.channel_priority,
+            config.solve_strategy,
+            config.exclude_newer.clone(),
+        )
+        .await?;
+
+        install_packages(
+            "test",
+            &packages,
+            platform.platform,
+            prefix,
+            &config.tool_configuration,
+        )
+        .await?;
+
+        Ok(packages)
+    }
+}
+
 fn configured_test_platforms(config: &TestConfiguration) -> (Subdir, Subdir, Subdir) {
     let target_platform = config
         .target_platform
@@ -656,8 +717,14 @@ pub async fn run_test(
 
     tracing::info!("Collecting tests from '{}'", package_folder.display());
 
-    let has_legacy_tests = package_folder.join("info/test").exists();
-    let has_modern_tests = package_folder.join("info/tests/tests.yaml").exists();
+    let legacy_test_folder = package_folder.join("info/test");
+    let modern_tests = package_folder.join("info/tests/tests.yaml");
+    let has_legacy_tests = legacy_test_folder.exists();
+    let has_modern_tests = modern_tests.exists();
+    let environments = TestEnvironments {
+        config: &config,
+        package: &pkg,
+    };
 
     // Run legacy tests (conda-build v0 format: info/test/)
     if has_legacy_tests {
@@ -667,25 +734,16 @@ pub async fn run_test(
 
         tracing::info!("Creating test environment in '{}'", prefix.display());
 
-        let mut dependencies = read_legacy_test_dependencies(&package_folder.join("info/test"))?;
+        let mut dependencies = read_legacy_test_dependencies(&legacy_test_folder)?;
 
         let match_spec = match_spec_for_identifier(&pkg.identifier)?;
         dependencies.push(match_spec);
 
-        let resolved_records = create_environment(
-            "test",
-            &dependencies,
-            &host_platform,
-            &prefix,
-            &config.channels,
-            &config.tool_configuration,
-            config.channel_priority,
-            config.solve_strategy,
-            config.exclude_newer.clone(),
-        )
-        .await
-        .wrap_err("failed to setup test environment")
-        .map_err(TestError::TestEnvironmentSetup)?;
+        let resolved_records = environments
+            .prepare(TestEnvironmentKind::Run, &dependencies, &prefix)
+            .await
+            .wrap_err("failed to setup test environment")
+            .map_err(TestError::TestEnvironmentSetup)?;
 
         // These are the legacy tests
         let (test_folder, tests) =
@@ -713,10 +771,7 @@ pub async fn run_test(
     }
 
     if has_modern_tests {
-        let tests = read_modern_tests(
-            &package_folder.join("info/tests/tests.yaml"),
-            config.test_index,
-        )?;
+        let tests = read_modern_tests(&modern_tests, config.test_index)?;
         for test in tests {
             let test_prefix = TempDir::with_prefix_in(
                 format!("test_{}", pkg.identifier.name),
@@ -725,7 +780,7 @@ pub async fn run_test(
             .keep();
             match test {
                 TestType::Commands(c) => {
-                    run_commands_test(&c, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_commands_test(&c, &package_folder, &test_prefix, &environments).await?
                 }
                 TestType::Python { python } => {
                     // A downstream package's Python test matrix describes the Python
@@ -735,25 +790,24 @@ pub async fn run_test(
                     let apply_python_version = downstream_package.is_none();
                     run_python_test(
                         &python,
-                        &pkg,
                         &package_folder,
                         &test_prefix,
-                        &config,
+                        &environments,
                         apply_python_version,
                     )
                     .await?
                 }
                 TestType::Perl { perl } => {
-                    run_perl_test(&perl, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_perl_test(&perl, &package_folder, &test_prefix, &environments).await?
                 }
                 TestType::R { r } => {
-                    run_r_test(&r, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_r_test(&r, &package_folder, &test_prefix, &environments).await?
                 }
                 TestType::Ruby { ruby } => {
-                    run_ruby_test(&ruby, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_ruby_test(&ruby, &package_folder, &test_prefix, &environments).await?
                 }
                 TestType::Downstream(downstream) if downstream_package.is_none() => {
-                    run_downstream_test(&downstream, &pkg, package_file, &test_prefix, &config)
+                    run_downstream_test(&downstream, package_file, &test_prefix, &environments)
                         .await?
                 }
                 TestType::Downstream(_) => {
@@ -782,12 +836,12 @@ pub async fn run_test(
 /// Execute the Python test
 async fn run_python_test(
     python_test: &PythonTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
     apply_python_version: bool,
 ) -> Result<(), TestError> {
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -850,7 +904,7 @@ async fn run_python_test(
             dependencies,
             path,
             prefix,
-            config,
+            environments,
         )
         .await?;
     }
@@ -864,8 +918,9 @@ async fn run_python_test_inner(
     dependencies: Vec<MatchSpec>,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
     let span_message = match python_version.as_str() {
         "" => "Testing with default python version".to_string(),
         _ => format!("Testing with python {}", python_version),
@@ -874,23 +929,11 @@ async fn run_python_test_inner(
     let _guard = span.enter();
 
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await
+        .wrap_err("failed to setup test environment")
+        .map_err(TestError::TestEnvironmentSetup)?;
 
     let mut imports = String::new();
     for import in &python_test.imports {
@@ -957,11 +1000,12 @@ async fn run_python_test_inner(
 /// Execute the Perl test
 async fn run_perl_test(
     perl_test: &PerlTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -974,23 +1018,11 @@ async fn run_perl_test(
     let dependencies = vec!["perl".parse().unwrap(), match_spec];
 
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await
+        .wrap_err("failed to setup test environment")
+        .map_err(TestError::TestEnvironmentSetup)?;
 
     let mut imports = String::new();
     tracing::info!("Testing perl imports:\n");
@@ -1033,11 +1065,12 @@ async fn run_perl_test(
 /// Execute the command test
 async fn run_commands_test(
     commands_test: &CommandsTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     test_directory: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let deps = commands_test.requirements.clone();
 
     let pkg_str = pkg.to_string();
@@ -1054,20 +1087,15 @@ async fn run_commands_test(
             .map(|d| d.as_match_spec().clone())
             .collect();
 
-        create_environment(
-            "test",
-            &build_dependencies,
-            &config.current_platform,
-            &build_prefix,
-            &config.channels,
-            &config.tool_configuration,
-            config.channel_priority,
-            config.solve_strategy,
-            config.exclude_newer.clone(),
-        )
-        .await
-        .wrap_err("failed to setup test environment")
-        .map_err(TestError::TestEnvironmentSetup)?;
+        environments
+            .prepare(
+                TestEnvironmentKind::Build,
+                &build_dependencies,
+                &build_prefix,
+            )
+            .await
+            .wrap_err("failed to setup test environment")
+            .map_err(TestError::TestEnvironmentSetup)?;
         Some(build_prefix)
     } else {
         None
@@ -1079,26 +1107,12 @@ async fn run_commands_test(
     // create environment with the test dependencies
     dependencies.push(match_spec_for_identifier(&pkg.identifier)?);
 
-    let platform = config
-        .host_platform
-        .as_ref()
-        .unwrap_or(&config.current_platform);
-
     let run_prefix = test_directory.join("test_run_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        platform,
-        &run_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &run_prefix)
+        .await
+        .wrap_err("failed to setup test environment")
+        .map_err(TestError::TestEnvironmentSetup)?;
 
     let (_, build_platform, host_platform) = configured_test_platforms(config);
 
@@ -1147,11 +1161,12 @@ async fn run_commands_test(
 /// Execute the downstream test
 async fn run_downstream_test(
     downstream_test: &DownstreamTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let downstream_spec = downstream_test.downstream.clone();
     let pkg_id = format!(
         "{}-{}-{}",
@@ -1172,18 +1187,9 @@ async fn run_downstream_test(
         match_spec_for_identifier(&pkg.identifier)?,
     ];
 
-    let resolved = create_environment(
-        "test",
-        &match_specs,
-        &config.current_platform,
-        prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await;
+    let resolved = environments
+        .prepare(TestEnvironmentKind::Downstream, &match_specs, prefix)
+        .await;
 
     match resolved {
         Ok(solution) => {
@@ -1247,11 +1253,12 @@ async fn run_downstream_test(
 /// Execute the R test
 async fn run_r_test(
     r_test: &RTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -1263,23 +1270,11 @@ async fn run_r_test(
 
     let dependencies = vec!["r-base".parse().unwrap(), match_spec];
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await
+        .wrap_err("failed to setup test environment")
+        .map_err(TestError::TestEnvironmentSetup)?;
 
     let mut libraries = String::new();
     tracing::info!("Testing R libraries:\n");
@@ -1322,11 +1317,12 @@ async fn run_r_test(
 /// Execute the Ruby test
 async fn run_ruby_test(
     ruby_test: &RubyTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -1339,23 +1335,11 @@ async fn run_ruby_test(
     let dependencies = vec!["ruby".parse().unwrap(), match_spec];
 
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await
+        .wrap_err("failed to setup test environment")
+        .map_err(TestError::TestEnvironmentSetup)?;
 
     let mut requires = String::new();
     tracing::info!("Testing Ruby requires:\n");
