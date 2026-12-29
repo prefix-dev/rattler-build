@@ -10,11 +10,15 @@ use fs_err as fs;
 use miette::WrapErr;
 use rattler_build_jinja::Variable;
 use rattler_build_recipe::stage1::{
-    TestType,
-    tests::{CommandsTest, DownstreamTest, PerlTest, PythonTest, PythonVersion, RTest, RubyTest},
+    Dependency, TestType,
+    tests::{
+        CommandsTest, CommandsTestRequirements, DownstreamTest, PerlTest, PythonTest,
+        PythonVersion, RTest, RubyTest,
+    },
 };
 use rattler_build_script::{
     EnvironmentIsolation, ExecutionContext, RuntimeEnv, Script, ScriptContent,
+    determine_interpreter_from_path,
 };
 use rattler_build_types::NormalizedKey;
 use rattler_conda_types::{
@@ -339,6 +343,63 @@ fn read_modern_tests(path: &Path, test_index: Option<usize>) -> Result<Vec<TestT
             TestError::TestFailed(format!("Test index {index} out of range (0..{len})"))
         })?;
         return Ok(vec![test]);
+    }
+    Ok(tests)
+}
+
+/// Read the rendered test definitions from an archive or extracted package.
+///
+/// Legacy tests are represented as script tests for the current platform.
+/// The optional index selects one test from `info/tests/tests.yaml`.
+pub async fn render_tests(
+    package_file: &Path,
+    test_index: Option<usize>,
+) -> Result<Vec<TestType>, TestError> {
+    let package_file = dunce::canonicalize(package_file)?;
+    let extracted;
+    let package_dir = if package_file.is_dir() {
+        package_file.as_path()
+    } else {
+        extracted = tempfile::tempdir()?;
+        rattler_package_streaming::tokio::fs::extract(&package_file, extracted.path())
+            .await
+            .map_err(|err| {
+                TestError::TestFailed(format!(
+                    "failed to extract '{}': {err}",
+                    package_file.display()
+                ))
+            })?;
+        extracted.path()
+    };
+
+    let platform = Subdir::current().expect("unsupported build platform");
+    let (test_folder, legacy_tests) = legacy_tests_from_folder(package_dir, platform).await?;
+    let mut tests = Vec::new();
+    if !legacy_tests.is_empty() {
+        let requirements = CommandsTestRequirements {
+            run: read_legacy_test_dependencies(&test_folder)?
+                .into_iter()
+                .map(|spec| Dependency::Spec(Box::new(spec)))
+                .collect(),
+            ..Default::default()
+        };
+        for test in legacy_tests {
+            let (Tests::Commands(path) | Tests::Python(path)) = test;
+            tests.push(TestType::Commands(CommandsTest {
+                script: Script {
+                    content: ScriptContent::Command(fs::read_to_string(&path)?),
+                    interpreter: determine_interpreter_from_path(&path),
+                    ..Script::default()
+                },
+                requirements: requirements.clone(),
+                files: Default::default(),
+            }));
+        }
+    }
+
+    let modern_tests = package_dir.join("info/tests/tests.yaml");
+    if modern_tests.exists() {
+        tests.extend(read_modern_tests(&modern_tests, test_index)?);
     }
     Ok(tests)
 }

@@ -8,5 +8,5 @@ mod serialize_test;
 const TEST_FILES_DIR: &str = "etc/conda/test-files";
 
 pub use content_test::PackageContentsTestExt;
-pub use run_test::{TestConfiguration, TestError, run_test};
+pub use run_test::{TestConfiguration, TestError, render_tests, run_test};
 pub(crate) use serialize_test::write_test_files;

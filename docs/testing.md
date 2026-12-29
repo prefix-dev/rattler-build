@@ -129,6 +129,17 @@ executed in this newly-created environment.
 If you inspect the package contents, you would find the test files under
 `info/test/*`.
 
+Use `--render-only` to print the packaged test definitions as a JSON array.
+It accepts both package archives and extracted package directories.
+
+```bash
+rattler-build test --package-file ./xtensor-0.24.6-h60d57d3_0.tar.bz2 --render-only
+```
+
+Use `--test-index 0` to select the first test from `info/tests/tests.yaml`.
+Legacy conda-build tests for the current platform are included regardless of the
+index.
+
 ## How tests are translated
 
 The `tests` section allows you to define test configurations for your package.

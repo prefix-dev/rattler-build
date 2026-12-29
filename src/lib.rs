@@ -992,11 +992,22 @@ fn configure_test(
     Ok((package_file, tempdir, test_options))
 }
 
-/// Run the packaged tests.
+/// Run the packaged tests or print their definitions.
 pub async fn run_test(
     test_data: TestData,
     fancy_log_handler: Option<LoggingOutputHandler>,
 ) -> miette::Result<()> {
+    if test_data.render_only {
+        let tests = package_test::render_tests(&test_data.package_file, test_data.test_index)
+            .await
+            .map_err(|e| e.into_report())?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&tests).into_diagnostic()?
+        );
+        return Ok(());
+    }
+
     let (package_file, _tempdir, test_options) = configure_test(test_data, fancy_log_handler)?;
     let package_name = package_file
         .file_name()

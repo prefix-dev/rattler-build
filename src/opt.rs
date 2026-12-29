@@ -1266,6 +1266,10 @@ pub struct TestOpts {
     #[clap(long)]
     pub test_index: Option<usize>,
 
+    /// Print the packaged tests as JSON without creating a test environment or running tests.
+    #[arg(long)]
+    pub render_only: bool,
+
     /// Common options.
     #[clap(flatten)]
     pub common: CommonOpts,
@@ -1279,6 +1283,7 @@ pub struct TestData {
     pub compression_threads: Option<u32>,
     pub common: CommonData,
     pub test_index: Option<usize>,
+    pub render_only: bool,
     pub exclude_newer: Option<rattler_solve::ExcludeNewer>,
 }
 
@@ -1286,13 +1291,15 @@ impl TestData {
     /// Generate a new TestData struct from TestOpts and an optional pixi config.
     /// TestOpts have higher priority than the pixi config.
     pub fn from_opts_and_config(value: TestOpts, config: Option<Config>) -> Self {
-        Self::new(
+        let mut test_data = Self::new(
             value.package_file,
             value.channels,
             value.compression_threads,
             value.test_index,
             CommonData::from_opts_and_config(value.common, config.unwrap_or_default()),
-        )
+        );
+        test_data.render_only = value.render_only;
+        test_data
     }
 
     /// Create a new instance of `TestData`
@@ -1308,6 +1315,7 @@ impl TestData {
             channels,
             compression_threads,
             test_index,
+            render_only: false,
             common,
             exclude_newer: None,
         }

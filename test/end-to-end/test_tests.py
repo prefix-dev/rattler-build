@@ -1,8 +1,52 @@
+import json
 import os
 from pathlib import Path
 
 import pytest
-from helpers import RattlerBuild, get_extracted_package
+from helpers import RattlerBuild, get_extracted_package, get_package
+
+
+def test_render_only(rattler_build: RattlerBuild, tmp_path: Path):
+    tests = tmp_path / "info" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "tests.yaml").write_text("- script: echo first\n- script: echo second\n")
+
+    output = rattler_build(
+        "test", "-p", str(tmp_path), "--render-only", "--test-index", "1"
+    )
+    assert json.loads(output) == [{"script": "echo second"}]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="creating symlinks can require privileges")
+def test_render_only_archive_symlink(
+    rattler_build: RattlerBuild, recipes: Path, tmp_path: Path
+):
+    rattler_build.build(
+        recipes / "test-execution/recipe-test-succeed.yaml",
+        tmp_path,
+        extra_args=["--test=skip"],
+    )
+    package = get_package(tmp_path, "test-execution")
+    alias = tmp_path / "latest"
+    alias.symlink_to(package)
+    assert rattler_build("test", "-p", str(alias), "--render-only") == rattler_build(
+        "test", "-p", str(package), "--render-only"
+    )
+
+
+def test_render_only_legacy(rattler_build: RattlerBuild, tmp_path: Path):
+    test_dir = tmp_path / "info" / "test"
+    test_dir.mkdir(parents=True)
+    (test_dir / "run_test.py").write_bytes(b'print("legacy test")\n')
+    (test_dir / "test_time_dependencies.json").write_text('["python"]')
+
+    output = rattler_build("test", "-p", str(tmp_path), "--render-only")
+    assert json.loads(output) == [
+        {
+            "script": {"interpreter": "python", "content": 'print("legacy test")\n'},
+            "requirements": {"run": ["python"]},
+        }
+    ]
 
 
 @pytest.mark.skipif(
