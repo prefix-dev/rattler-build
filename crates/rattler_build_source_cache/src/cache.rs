@@ -85,8 +85,11 @@ impl SourceCache {
     /// Get a Git source from the cache or clone it if not present
     async fn get_git_source(&self, source: &GitSource) -> Result<SourceResult, CacheError> {
         let git_url = source.to_git_url();
-        let key =
+        let mut key =
             CacheIndex::generate_git_cache_key(source.url.as_ref(), &source.reference.to_string());
+        if let Some(depth) = source.fetch_depth() {
+            key.push_str(&format!("-depth{depth}"));
+        }
 
         // Acquire lock for this cache entry
         let _lock = self.lock_manager.acquire(&key).await?;
@@ -114,6 +117,7 @@ impl SourceCache {
         let mut checkout_options = CheckoutOptions::default();
         checkout_options.update_submodules = source.submodules;
         checkout_options.lfs = Some(source.lfs);
+        checkout_options.depth = source.fetch_depth();
 
         let fetch_result = self
             .git_resolver

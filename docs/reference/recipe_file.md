@@ -169,24 +169,18 @@ source:
   tag: "1.1.4"
 ```
 
-Furthermore, if you want to fetch just the current "`HEAD`" (this may result in
-non-deterministic builds), then you can use `depth`.
-
-```yaml
-source:
-  git: https://github.com/ilanschnell/bsdiff4.git
-  depth: 1 # note: the behaviour defaults to -1
-```
-
-Note: `tag` or `rev` may not be available within commit depth range, hence we don't
-allow using `rev` or the `tag` and `depth` of them together if not set to `-1`.
+Use `depth` to limit how many commits are fetched, which is faster for large
+repositories:
 
 ```yaml
 source:
   git: https://github.com/ilanschnell/bsdiff4.git
   tag: "1.1.4"
-  depth: 1 # error: use of `depth` with `rev` is invalid, they are mutually exclusive
+  depth: 1 # the default is -1: the whole history
 ```
+
+Note: do not set `depth` if the build needs the git history, for example for
+`git describe`.
 
 When you want to use `git-lfs`, you need to set `lfs: true`. This will also pull
 the `lfs` files from the repository.

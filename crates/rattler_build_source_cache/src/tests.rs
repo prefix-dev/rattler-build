@@ -278,6 +278,58 @@ mod source_cache_tests {
         assert_eq!(git_url.reference(), &reference);
     }
 
+    #[tokio::test]
+    async fn test_git_source_depth() {
+        use crate::GitReference;
+        use std::{path::Path, process::Command};
+
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .expect("failed to run git");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        }
+
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        fs_err::create_dir(&repo).unwrap();
+        git(&repo, &["init"]);
+        for message in ["first", "second", "third"] {
+            git(&repo, &["commit", "--allow-empty", "-m", message]);
+        }
+        git(&repo, &["tag", "v1"]);
+
+        let cache = SourceCacheBuilder::new()
+            .cache_dir(tmp.path().join("cache"))
+            .build()
+            .await
+            .unwrap();
+        for (depth, commits) in [(Some(1), "1"), (None, "3"), (Some(2), "2"), (Some(-1), "3")] {
+            let source = Source::Git(GitSource::new(
+                url::Url::from_file_path(&repo).unwrap(),
+                GitReference::Tag("v1".to_string()),
+                depth,
+                false,
+                true,
+            ));
+            // The second iteration hits the cache
+            for _ in 0..2 {
+                let result = cache.get_source(&source).await.unwrap();
+                let count = git(&result.path, &["rev-list", "--count", "HEAD"]);
+                assert_eq!(count, commits, "depth {depth:?}");
+            }
+        }
+    }
+
     #[test]
     fn test_should_extract_with_actual_filename() {
         use crate::cache::is_archive;
