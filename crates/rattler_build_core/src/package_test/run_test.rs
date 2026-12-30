@@ -7,14 +7,18 @@
 //! * `imports` - import a list of modules and check if they can be imported
 //! * `files` - check if a list of files exist
 use fs_err as fs;
-use miette::WrapErr;
+use miette::{IntoDiagnostic, WrapErr};
 use rattler_build_jinja::Variable;
 use rattler_build_recipe::stage1::{
-    TestType,
-    tests::{CommandsTest, DownstreamTest, PerlTest, PythonTest, PythonVersion, RTest, RubyTest},
+    Dependency, TestType,
+    tests::{
+        CommandsTest, CommandsTestRequirements, DownstreamTest, PerlTest, PythonTest,
+        PythonVersion, RTest, RubyTest,
+    },
 };
 use rattler_build_script::{
     EnvironmentIsolation, ExecutionContext, RuntimeEnv, Script, ScriptContent,
+    determine_interpreter_from_path,
 };
 use rattler_build_types::NormalizedKey;
 use rattler_conda_types::{
@@ -35,7 +39,6 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::{
     collections::HashMap,
-    io::Write as _,
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -45,8 +48,12 @@ use walkdir::WalkDir;
 use rattler_cache::package_cache::PackageCacheLayer;
 
 use crate::{
-    env_vars, metadata::PlatformWithVirtualPackages, render::solver::create_environment,
-    source::copy_dir::CopyDir, tool_configuration, utils::remove_dir_all_force,
+    env_vars,
+    metadata::PlatformWithVirtualPackages,
+    render::solver::{install_packages, solve_environment},
+    source::copy_dir::CopyDir,
+    tool_configuration,
+    utils::remove_dir_all_force,
 };
 
 /// Builds a `MatchSpec` that exactly matches the just-built artifact from its
@@ -100,6 +107,9 @@ pub enum TestError {
     #[error("{0}")]
     TestEnvironmentSetup(miette::Report),
 
+    #[error("{0}")]
+    DownstreamPackageFetch(miette::Report),
+
     #[error("failed to setup test environment: {0}")]
     TestEnvironmentActivation(#[from] ActivationError),
 
@@ -131,7 +141,7 @@ impl TestError {
     /// Converts this error into a report without rendering nested reports.
     pub fn into_report(self) -> miette::Report {
         match self {
-            Self::TestEnvironmentSetup(report) => report,
+            Self::TestEnvironmentSetup(report) | Self::DownstreamPackageFetch(report) => report,
             error => miette::Report::from_err(error),
         }
     }
@@ -315,6 +325,87 @@ async fn legacy_tests_from_folder(
     Ok((test_folder, tests))
 }
 
+fn read_legacy_test_dependencies(test_folder: &Path) -> Result<Vec<MatchSpec>, TestError> {
+    let path = test_folder.join("test_time_dependencies.json");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let specs: Vec<String> = serde_json::from_str(&fs::read_to_string(path)?)?;
+    specs
+        .iter()
+        .map(|spec| MatchSpec::from_str(spec, ParseStrictness::Lenient).map_err(TestError::from))
+        .collect()
+}
+
+fn read_modern_tests(path: &Path, test_index: Option<usize>) -> Result<Vec<TestType>, TestError> {
+    let tests: Vec<TestType> = serde_yaml::from_str(&fs::read_to_string(path)?)?;
+    if let Some(index) = test_index {
+        let len = tests.len();
+        let test = tests.into_iter().nth(index).ok_or_else(|| {
+            TestError::TestFailed(format!("Test index {index} out of range (0..{len})"))
+        })?;
+        return Ok(vec![test]);
+    }
+    Ok(tests)
+}
+
+/// Read the rendered test definitions from an archive or extracted package.
+///
+/// Legacy tests are represented as script tests for the current platform.
+/// The optional index selects one test from `info/tests/tests.yaml`.
+pub async fn render_tests(
+    package_file: &Path,
+    test_index: Option<usize>,
+) -> Result<Vec<TestType>, TestError> {
+    let package_file = dunce::canonicalize(package_file)?;
+    let extracted;
+    let package_dir = if package_file.is_dir() {
+        package_file.as_path()
+    } else {
+        extracted = tempfile::tempdir()?;
+        rattler_package_streaming::tokio::fs::extract(&package_file, extracted.path())
+            .await
+            .map_err(|err| {
+                TestError::TestFailed(format!(
+                    "failed to extract '{}': {err}",
+                    package_file.display()
+                ))
+            })?;
+        extracted.path()
+    };
+
+    let platform = Subdir::current().expect("unsupported build platform");
+    let (test_folder, legacy_tests) = legacy_tests_from_folder(package_dir, platform).await?;
+    let mut tests = Vec::new();
+    if !legacy_tests.is_empty() {
+        let requirements = CommandsTestRequirements {
+            run: read_legacy_test_dependencies(&test_folder)?
+                .into_iter()
+                .map(|spec| Dependency::Spec(Box::new(spec)))
+                .collect(),
+            ..Default::default()
+        };
+        for test in legacy_tests {
+            let (Tests::Commands(path) | Tests::Python(path)) = test;
+            tests.push(TestType::Commands(CommandsTest {
+                script: Script {
+                    content: ScriptContent::Command(fs::read_to_string(&path)?),
+                    interpreter: determine_interpreter_from_path(&path),
+                    ..Script::default()
+                },
+                requirements: requirements.clone(),
+                files: Default::default(),
+            }));
+        }
+    }
+
+    let modern_tests = package_dir.join("info/tests/tests.yaml");
+    if modern_tests.exists() {
+        tests.extend(read_modern_tests(&modern_tests, test_index)?);
+    }
+    Ok(tests)
+}
+
 /// The configuration for a test
 #[derive(Clone)]
 pub struct TestConfiguration {
@@ -347,6 +438,100 @@ pub struct TestConfiguration {
     pub exclude_newer: Option<ExcludeNewer>,
     /// The environment isolation mode for test scripts
     pub env_isolation: EnvironmentIsolation,
+}
+
+/// The packages selected by the solver for one test environment.
+#[derive(Debug, serde::Serialize)]
+pub struct ResolvedTestEnvironment {
+    /// The archive whose test is being prepared.
+    pub package: String,
+    /// The index in the packaged test definitions, if this is a modern test.
+    pub test_index: Option<usize>,
+    /// The purpose of the environment.
+    pub kind: TestEnvironmentKind,
+    /// The platform for which the environment was solved.
+    pub platform: Subdir,
+    /// The requested package specifications.
+    pub specs: Vec<MatchSpec>,
+    /// All selected packages, including transitive dependencies.
+    pub packages: Vec<RepoDataRecord>,
+}
+
+/// The purpose of a solved test environment.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestEnvironmentKind {
+    /// Build tools used by a command test.
+    Build,
+    /// The package under test and its runtime and test dependencies.
+    Run,
+    /// The compatibility solve for the downstream package and the package under test.
+    Downstream,
+}
+
+struct TestEnvironments<'a> {
+    config: &'a TestConfiguration,
+    package: &'a CondaArchiveIdentifier,
+    test_index: Option<usize>,
+    resolved: Option<&'a mut Vec<ResolvedTestEnvironment>>,
+}
+
+impl TestEnvironments<'_> {
+    async fn prepare(
+        &mut self,
+        kind: TestEnvironmentKind,
+        specs: &[MatchSpec],
+        prefix: &Path,
+    ) -> Result<Vec<RepoDataRecord>, TestError> {
+        let config = self.config;
+        let platform = match kind {
+            TestEnvironmentKind::Run => config
+                .host_platform
+                .as_ref()
+                .unwrap_or(&config.current_platform),
+            TestEnvironmentKind::Build | TestEnvironmentKind::Downstream => {
+                &config.current_platform
+            }
+        };
+        let setup_error = |report: miette::Report| {
+            TestError::TestEnvironmentSetup(report.wrap_err("failed to setup test environment"))
+        };
+        let packages = solve_environment(
+            "test",
+            specs,
+            platform,
+            &config.channels,
+            &config.tool_configuration,
+            config.channel_priority,
+            config.solve_strategy,
+            config.exclude_newer.clone(),
+        )
+        .await
+        .map_err(setup_error)?;
+
+        if let Some(resolved) = self.resolved.as_deref_mut() {
+            resolved.push(ResolvedTestEnvironment {
+                package: self.package.to_string(),
+                test_index: self.test_index,
+                kind,
+                platform: platform.platform,
+                specs: specs.to_vec(),
+                packages: packages.clone(),
+            });
+        } else {
+            install_packages(
+                "test",
+                &packages,
+                platform.platform,
+                prefix,
+                &config.tool_configuration,
+            )
+            .await
+            .map_err(setup_error)?;
+        }
+
+        Ok(packages)
+    }
 }
 
 fn configured_test_platforms(config: &TestConfiguration) -> (Subdir, Subdir, Subdir) {
@@ -487,11 +672,30 @@ fn env_vars_from_hash_input(package_folder: &Path) -> HashMap<String, Option<Str
 ///
 /// * `Ok(())` if the test was successful
 /// * `Err(TestError::TestFailed)` if the test failed
-#[async_recursion::async_recursion]
 pub async fn run_test(
     package_file: &Path,
     config: &TestConfiguration,
     downstream_package: Option<PathBuf>,
+) -> Result<(), TestError> {
+    run_test_inner(package_file, config, downstream_package, None).await
+}
+
+/// Solve the environments for the selected tests without installing or running them.
+pub async fn solve_test_environments(
+    package_file: &Path,
+    config: &TestConfiguration,
+) -> Result<Vec<ResolvedTestEnvironment>, TestError> {
+    let mut resolved = Vec::new();
+    run_test_inner(package_file, config, None, Some(&mut resolved)).await?;
+    Ok(resolved)
+}
+
+#[async_recursion::async_recursion]
+async fn run_test_inner(
+    package_file: &Path,
+    config: &TestConfiguration,
+    downstream_package: Option<PathBuf>,
+    resolved: Option<&mut Vec<ResolvedTestEnvironment>>,
 ) -> Result<(), TestError> {
     let tmp_repo = tempfile::tempdir()?;
 
@@ -632,8 +836,16 @@ pub async fn run_test(
 
     tracing::info!("Collecting tests from '{}'", package_folder.display());
 
-    let has_legacy_tests = package_folder.join("info/test").exists();
-    let has_modern_tests = package_folder.join("info/tests/tests.yaml").exists();
+    let legacy_test_folder = package_folder.join("info/test");
+    let modern_tests = package_folder.join("info/tests/tests.yaml");
+    let has_legacy_tests = legacy_test_folder.exists();
+    let has_modern_tests = modern_tests.exists();
+    let mut environments = TestEnvironments {
+        config: &config,
+        package: &pkg,
+        test_index: None,
+        resolved,
+    };
 
     // Run legacy tests (conda-build v0 format: info/test/)
     if has_legacy_tests {
@@ -641,57 +853,40 @@ pub async fn run_test(
             TempDir::with_prefix_in(format!("test_{}", pkg.identifier.name), &config.test_prefix)?
                 .keep();
 
-        tracing::info!("Creating test environment in '{}'", prefix.display());
+        if environments.resolved.is_none() {
+            tracing::info!("Creating test environment in '{}'", prefix.display());
+        }
 
-        let test_dep_json = PathBuf::from("info/test/test_time_dependencies.json");
-        let test_dependencies: Vec<String> = if package_folder.join(&test_dep_json).exists() {
-            serde_json::from_str(&fs::read_to_string(package_folder.join(&test_dep_json))?)?
-        } else {
-            Vec::new()
-        };
-
-        let mut dependencies: Vec<MatchSpec> = test_dependencies
-            .iter()
-            .map(|s| MatchSpec::from_str(s, ParseStrictness::Lenient))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut dependencies = read_legacy_test_dependencies(&legacy_test_folder)?;
 
         let match_spec = match_spec_for_identifier(&pkg.identifier)?;
         dependencies.push(match_spec);
 
-        let resolved_records = create_environment(
-            "test",
-            &dependencies,
-            &host_platform,
-            &prefix,
-            &config.channels,
-            &config.tool_configuration,
-            config.channel_priority,
-            config.solve_strategy,
-            config.exclude_newer.clone(),
-        )
-        .await
-        .wrap_err("failed to setup test environment")
-        .map_err(TestError::TestEnvironmentSetup)?;
-
-        // These are the legacy tests
-        let (test_folder, tests) =
-            legacy_tests_from_folder(&package_folder, config.current_platform.platform).await?;
-
-        for test in tests {
-            test.run(
-                &prefix,
-                &test_folder,
-                &package_folder,
-                &resolved_records,
-                &config,
-            )
+        let resolved_records = environments
+            .prepare(TestEnvironmentKind::Run, &dependencies, &prefix)
             .await?;
-        }
 
-        tracing::info!(
-            "{} all tests passed!",
-            console::style(console::Emoji("✔", "")).green()
-        );
+        if environments.resolved.is_none() {
+            // These are the legacy tests
+            let (test_folder, tests) =
+                legacy_tests_from_folder(&package_folder, config.current_platform.platform).await?;
+
+            for test in tests {
+                test.run(
+                    &prefix,
+                    &test_folder,
+                    &package_folder,
+                    &resolved_records,
+                    &config,
+                )
+                .await?;
+            }
+
+            tracing::info!(
+                "{} all tests passed!",
+                console::style(console::Emoji("✔", "")).green()
+            );
+        }
 
         if prefix.exists() {
             fs::remove_dir_all(prefix)?;
@@ -699,26 +894,9 @@ pub async fn run_test(
     }
 
     if has_modern_tests {
-        let tests = fs::read_to_string(package_folder.join("info/tests/tests.yaml"))?;
-        let tests: Vec<TestType> = serde_yaml::from_str(&tests)?;
-
-        if let Some(test_index) = config.test_index
-            && test_index >= tests.len()
-        {
-            return Err(TestError::TestFailed(format!(
-                "Test index {} out of range (0..{})",
-                test_index,
-                tests.len()
-            )));
-        }
-
-        let tests = if let Some(test_index) = config.test_index {
-            vec![tests[test_index].clone()]
-        } else {
-            tests
-        };
-
-        for test in tests {
+        let tests = read_modern_tests(&modern_tests, config.test_index)?;
+        for (index, test) in tests.into_iter().enumerate() {
+            environments.test_index = Some(config.test_index.unwrap_or(index));
             let test_prefix = TempDir::with_prefix_in(
                 format!("test_{}", pkg.identifier.name),
                 &config.test_prefix,
@@ -726,7 +904,7 @@ pub async fn run_test(
             .keep();
             match test {
                 TestType::Commands(c) => {
-                    run_commands_test(&c, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_commands_test(&c, &package_folder, &test_prefix, &mut environments).await?
                 }
                 TestType::Python { python } => {
                     // A downstream package's Python test matrix describes the Python
@@ -736,25 +914,24 @@ pub async fn run_test(
                     let apply_python_version = downstream_package.is_none();
                     run_python_test(
                         &python,
-                        &pkg,
                         &package_folder,
                         &test_prefix,
-                        &config,
+                        &mut environments,
                         apply_python_version,
                     )
                     .await?
                 }
                 TestType::Perl { perl } => {
-                    run_perl_test(&perl, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_perl_test(&perl, &package_folder, &test_prefix, &mut environments).await?
                 }
                 TestType::R { r } => {
-                    run_r_test(&r, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_r_test(&r, &package_folder, &test_prefix, &mut environments).await?
                 }
                 TestType::Ruby { ruby } => {
-                    run_ruby_test(&ruby, &pkg, &package_folder, &test_prefix, &config).await?
+                    run_ruby_test(&ruby, &package_folder, &test_prefix, &mut environments).await?
                 }
                 TestType::Downstream(downstream) if downstream_package.is_none() => {
-                    run_downstream_test(&downstream, &pkg, package_file, &test_prefix, &config)
+                    run_downstream_test(&downstream, package_file, &test_prefix, &mut environments)
                         .await?
                 }
                 TestType::Downstream(_) => {
@@ -771,10 +948,12 @@ pub async fn run_test(
             }
         }
 
-        tracing::info!(
-            "{} all tests passed!",
-            console::style(console::Emoji("✔", "")).green()
-        );
+        if environments.resolved.is_none() {
+            tracing::info!(
+                "{} all tests passed!",
+                console::style(console::Emoji("✔", "")).green()
+            );
+        }
     }
 
     Ok(())
@@ -783,12 +962,12 @@ pub async fn run_test(
 /// Execute the Python test
 async fn run_python_test(
     python_test: &PythonTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
     apply_python_version: bool,
 ) -> Result<(), TestError> {
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -808,7 +987,7 @@ async fn run_python_test(
     } else {
         &PythonVersion::None
     };
-    let mut dependencies_map: HashMap<String, Vec<MatchSpec>> = match python_version {
+    let mut dependencies_map: BTreeMap<String, Vec<MatchSpec>> = match python_version {
         PythonVersion::Multiple(versions) => versions
             .iter()
             .map(|version| {
@@ -825,7 +1004,7 @@ async fn run_python_test(
                 )
             })
             .collect(),
-        PythonVersion::Single(version) => HashMap::from([(
+        PythonVersion::Single(version) => BTreeMap::from([(
             version.clone(),
             vec![
                 MatchSpec::from_str(&format!("python={}", version), ParseStrictness::Lenient)
@@ -833,7 +1012,7 @@ async fn run_python_test(
                 match_spec,
             ],
         )]),
-        PythonVersion::None => HashMap::from([("".to_string(), vec![match_spec])]),
+        PythonVersion::None => BTreeMap::from([("".to_string(), vec![match_spec])]),
     };
 
     // Add `pip` if pip_check is set to true
@@ -851,7 +1030,7 @@ async fn run_python_test(
             dependencies,
             path,
             prefix,
-            config,
+            environments,
         )
         .await?;
     }
@@ -865,8 +1044,9 @@ async fn run_python_test_inner(
     dependencies: Vec<MatchSpec>,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
     let span_message = match python_version.as_str() {
         "" => "Testing with default python version".to_string(),
         _ => format!("Testing with python {}", python_version),
@@ -875,23 +1055,12 @@ async fn run_python_test_inner(
     let _guard = span.enter();
 
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await?;
+    if environments.resolved.is_some() {
+        return Ok(());
+    }
 
     let mut imports = String::new();
     for import in &python_test.imports {
@@ -958,11 +1127,12 @@ async fn run_python_test_inner(
 /// Execute the Perl test
 async fn run_perl_test(
     perl_test: &PerlTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -975,23 +1145,12 @@ async fn run_perl_test(
     let dependencies = vec!["perl".parse().unwrap(), match_spec];
 
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await?;
+    if environments.resolved.is_some() {
+        return Ok(());
+    }
 
     let mut imports = String::new();
     tracing::info!("Testing perl imports:\n");
@@ -1034,11 +1193,12 @@ async fn run_perl_test(
 /// Execute the command test
 async fn run_commands_test(
     commands_test: &CommandsTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     test_directory: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let deps = commands_test.requirements.clone();
 
     let pkg_str = pkg.to_string();
@@ -1047,7 +1207,9 @@ async fn run_commands_test(
     let _guard = span.enter();
 
     let build_prefix = if !deps.build.is_empty() {
-        tracing::info!("Installing build dependencies");
+        if environments.resolved.is_none() {
+            tracing::info!("Installing build dependencies");
+        }
         let build_prefix = test_directory.join("test_build_env");
         let build_dependencies: Vec<MatchSpec> = deps
             .build
@@ -1055,20 +1217,13 @@ async fn run_commands_test(
             .map(|d| d.as_match_spec().clone())
             .collect();
 
-        create_environment(
-            "test",
-            &build_dependencies,
-            &config.current_platform,
-            &build_prefix,
-            &config.channels,
-            &config.tool_configuration,
-            config.channel_priority,
-            config.solve_strategy,
-            config.exclude_newer.clone(),
-        )
-        .await
-        .wrap_err("failed to setup test environment")
-        .map_err(TestError::TestEnvironmentSetup)?;
+        environments
+            .prepare(
+                TestEnvironmentKind::Build,
+                &build_dependencies,
+                &build_prefix,
+            )
+            .await?;
         Some(build_prefix)
     } else {
         None
@@ -1080,26 +1235,13 @@ async fn run_commands_test(
     // create environment with the test dependencies
     dependencies.push(match_spec_for_identifier(&pkg.identifier)?);
 
-    let platform = config
-        .host_platform
-        .as_ref()
-        .unwrap_or(&config.current_platform);
-
     let run_prefix = test_directory.join("test_run_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        platform,
-        &run_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &run_prefix)
+        .await?;
+    if environments.resolved.is_some() {
+        return Ok(());
+    }
 
     let (_, build_platform, host_platform) = configured_test_platforms(config);
 
@@ -1148,11 +1290,12 @@ async fn run_commands_test(
 /// Execute the downstream test
 async fn run_downstream_test(
     downstream_test: &DownstreamTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let downstream_spec = downstream_test.downstream.clone();
     let pkg_id = format!(
         "{}-{}-{}",
@@ -1173,18 +1316,9 @@ async fn run_downstream_test(
         match_spec_for_identifier(&pkg.identifier)?,
     ];
 
-    let resolved = create_environment(
-        "test",
-        &match_specs,
-        &config.current_platform,
-        prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await;
+    let resolved = environments
+        .prepare(TestEnvironmentKind::Downstream, &match_specs, prefix)
+        .await;
 
     match resolved {
         Ok(solution) => {
@@ -1212,26 +1346,35 @@ async fn run_downstream_test(
                 .path()
                 .join(downstream_package.identifier.to_file_name());
 
-            if downstream_package.url.scheme() == "file" {
-                fs::copy(
-                    downstream_package.url.to_file_path().unwrap(),
-                    &package_file,
-                )?;
-            } else {
-                let package_dl = reqwest::get(downstream_package.url.clone()).await.unwrap();
-                // write out the package to a temporary directory
-                let mut file = fs::File::create(&package_file)?;
-                let bytes = package_dl.bytes().await.unwrap();
-                file.write_all(&bytes)?;
-            }
+            fetch_downstream_package(
+                downstream_package,
+                &package_file,
+                &config.tool_configuration,
+            )
+            .await
+            .wrap_err_with(|| {
+                format!(
+                    "failed to fetch downstream package {}",
+                    downstream_package.identifier
+                )
+            })
+            .map_err(TestError::DownstreamPackageFetch)?;
 
-            // run the test with the downstream package
-            tracing::info!("Running downstream test with {:?}", &package_file);
-            run_test(path, config, Some(package_file.clone()))
-                .await
-                .inspect_err(|_| {
-                    tracing::error!("Downstream test with {:?} failed", &package_file);
-                })?;
+            if environments.resolved.is_some() {
+                tracing::info!("Collecting downstream tests from {:?}", &package_file);
+            } else {
+                tracing::info!("Running downstream test with {:?}", &package_file);
+            }
+            run_test_inner(
+                path,
+                config,
+                Some(package_file.clone()),
+                environments.resolved.as_deref_mut(),
+            )
+            .await
+            .inspect_err(|_| {
+                tracing::error!("Downstream test with {:?} failed", &package_file);
+            })?;
         }
         Err(e) => {
             // ignore the error
@@ -1245,14 +1388,49 @@ async fn run_downstream_test(
     Ok(())
 }
 
+async fn fetch_downstream_package(
+    package: &RepoDataRecord,
+    destination: &Path,
+    config: &tool_configuration::Configuration,
+) -> miette::Result<()> {
+    let url = &package.url;
+    if url.scheme() == "file" {
+        let source = url
+            .to_file_path()
+            .map_err(|()| miette::miette!("invalid file URL for downstream package"))?;
+        fs::tokio::copy(source, destination)
+            .await
+            .into_diagnostic()?;
+    } else {
+        let bytes = config
+            .client
+            .for_host(url)
+            .client()
+            .get(url.clone())
+            .send()
+            .await
+            .into_diagnostic()?
+            .error_for_status()
+            .into_diagnostic()?
+            .bytes()
+            .await
+            .into_diagnostic()?;
+        fs::tokio::write(destination, bytes)
+            .await
+            .into_diagnostic()?;
+    }
+    Ok(())
+}
+
 /// Execute the R test
 async fn run_r_test(
     r_test: &RTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -1264,23 +1442,12 @@ async fn run_r_test(
 
     let dependencies = vec!["r-base".parse().unwrap(), match_spec];
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await?;
+    if environments.resolved.is_some() {
+        return Ok(());
+    }
 
     let mut libraries = String::new();
     tracing::info!("Testing R libraries:\n");
@@ -1323,11 +1490,12 @@ async fn run_r_test(
 /// Execute the Ruby test
 async fn run_ruby_test(
     ruby_test: &RubyTest,
-    pkg: &CondaArchiveIdentifier,
     path: &Path,
     prefix: &Path,
-    config: &TestConfiguration,
+    environments: &mut TestEnvironments<'_>,
 ) -> Result<(), TestError> {
+    let config = environments.config;
+    let pkg = environments.package;
     let pkg_id = format!(
         "{}-{}-{}",
         pkg.identifier.name, pkg.identifier.version, pkg.identifier.build_string
@@ -1340,23 +1508,12 @@ async fn run_ruby_test(
     let dependencies = vec!["ruby".parse().unwrap(), match_spec];
 
     let test_prefix = prefix.join("test_env");
-    let resolved_records = create_environment(
-        "test",
-        &dependencies,
-        config
-            .host_platform
-            .as_ref()
-            .unwrap_or(&config.current_platform),
-        &test_prefix,
-        &config.channels,
-        &config.tool_configuration,
-        config.channel_priority,
-        config.solve_strategy,
-        config.exclude_newer.clone(),
-    )
-    .await
-    .wrap_err("failed to setup test environment")
-    .map_err(TestError::TestEnvironmentSetup)?;
+    let resolved_records = environments
+        .prepare(TestEnvironmentKind::Run, &dependencies, &test_prefix)
+        .await?;
+    if environments.resolved.is_some() {
+        return Ok(());
+    }
 
     let mut requires = String::new();
     tracing::info!("Testing Ruby requires:\n");

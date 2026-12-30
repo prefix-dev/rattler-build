@@ -924,11 +924,10 @@ pub async fn skip_noarch(
     Ok(outputs)
 }
 
-/// Runs test.
-pub async fn run_test(
+fn configure_test(
     test_data: TestData,
     fancy_log_handler: Option<LoggingOutputHandler>,
-) -> miette::Result<()> {
+) -> miette::Result<(PathBuf, tempfile::TempDir, TestConfiguration)> {
     let exclude_newer = config::exclude_newer::resolve(
         test_data.common.exclude_newer.as_ref(),
         test_data.exclude_newer,
@@ -990,6 +989,39 @@ pub async fn run_test(
         env_isolation: rattler_build_script::EnvironmentIsolation::default(),
     };
 
+    Ok((package_file, tempdir, test_options))
+}
+
+async fn render_only_tests(
+    test_data: TestData,
+    fancy_log_handler: Option<LoggingOutputHandler>,
+) -> miette::Result<String> {
+    if !test_data.with_solve {
+        let tests = package_test::render_tests(&test_data.package_file, test_data.test_index)
+            .await
+            .map_err(|e| e.into_report())?;
+        return serde_json::to_string_pretty(&tests).into_diagnostic();
+    }
+
+    let (package_file, _tempdir, test_options) = configure_test(test_data, fancy_log_handler)?;
+    let environments = package_test::solve_test_environments(&package_file, &test_options)
+        .await
+        .map_err(|e| e.into_report())?;
+    serde_json::to_string_pretty(&environments).into_diagnostic()
+}
+
+/// Run the packaged tests or print a preview, optionally with solved dependencies.
+pub async fn run_test(
+    test_data: TestData,
+    fancy_log_handler: Option<LoggingOutputHandler>,
+) -> miette::Result<()> {
+    if test_data.render_only {
+        let rendered = render_only_tests(test_data, fancy_log_handler).await?;
+        println!("{rendered}");
+        return Ok(());
+    }
+
+    let (package_file, _tempdir, test_options) = configure_test(test_data, fancy_log_handler)?;
     let package_name = package_file
         .file_name()
         .ok_or_else(|| miette::miette!("Could not get file name from package file"))?
