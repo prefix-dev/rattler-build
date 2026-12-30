@@ -2,7 +2,7 @@
 
 use rattler_git::{GitUrl as RattlerGitUrl, git::GitReference as RattlerGitReference};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{num::NonZeroU32, path::PathBuf};
 
 /// Checksum types supported by the cache
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +111,7 @@ pub struct ChecksumMismatch {
 pub struct GitSource {
     pub url: url::Url,
     pub reference: RattlerGitReference,
+    /// Number of commits to fetch (defaults to the whole history)
     pub depth: Option<i32>,
     pub lfs: bool,
     /// Whether to recursively initialize and update submodules (defaults to true)
@@ -128,6 +129,13 @@ impl GitSource {
     /// Convert to rattler_git::GitUrl
     pub fn to_git_url(&self) -> RattlerGitUrl {
         RattlerGitUrl::from_reference(self.url.clone(), self.reference.clone())
+    }
+
+    /// The depth to fetch, or `None` for the whole history
+    pub fn fetch_depth(&self) -> Option<NonZeroU32> {
+        self.depth
+            .and_then(|depth| u32::try_from(depth).ok())
+            .and_then(NonZeroU32::new)
     }
 
     /// Create a new GitSource
